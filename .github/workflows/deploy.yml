@@ -74,6 +74,11 @@ jobs:
           name: static-build
           path: dist
 
+      - name: Set up pnpm for Wrangler
+        uses: pnpm/action-setup@v6.0.10
+        with:
+          version: 10.33.2
+
       - name: Deploy static assets
         uses: cloudflare/wrangler-action@v4.0.0
         with:
