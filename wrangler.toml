@@ -1,0 +1,15 @@
+name = "duakboard"
+compatibility_date = "2026-08-28"
+
+# The dashboard is served from the custom domain below. Do not create a
+# workers.dev deployment or per-deployment preview URLs.
+workers_dev = false
+preview_urls = false
+
+[[routes]]
+pattern = "sdash.u1.pw"
+custom_domain = true
+
+[assets]
+directory = "./dist"
+not_found_handling = "single-page-application"
