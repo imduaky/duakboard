@@ -1,9 +1,15 @@
-import type { BackendKind } from '../types'
+import type { BackendApiKind, BackendKind } from '../types'
 
 const units = ['B', 'KB', 'MB', 'GB', 'TB']
 
 export function formatBackendKind(kind: BackendKind | undefined) {
-  return kind === 'singbox' ? 'sing-box API' : kind === 'clash' ? 'Clash API' : '-'
+  return kind === 'singbox' ? 'sing-box API' : kind === 'mihomo' ? 'Mihomo' : kind === 'clash' ? 'Clash API' : '-'
+}
+
+export function formatApiSurface(api: BackendApiKind | undefined, kind: BackendKind | undefined) {
+  if (kind === 'singbox' && api === 'singbox') return 'sing-box API'
+  if (kind === 'singbox') return 'Clash API compatibility'
+  return 'Clash API'
 }
 
 export function formatBytes(value: number | undefined, digits = 1) {

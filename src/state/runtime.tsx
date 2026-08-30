@@ -17,7 +17,7 @@ import type {
   VersionInfo,
 } from '../types'
 import { useInstances } from './instances'
-import { isSingBoxBackend } from '../utils/proxy'
+import { hasCapability, resolveBackendProfile, type BackendProfile } from '../utils/capabilities'
 
 type RuntimeContextValue = {
   status: 'idle' | 'connecting' | 'ready' | 'error'
@@ -39,6 +39,7 @@ type RuntimeContextValue = {
   clearLogs: () => void
   history: TelemetryPoint[]
   client: ReturnType<typeof createPanelClient> | null
+  backendProfile: BackendProfile
 }
 
 const RuntimeContext = createContext<RuntimeContextValue | null>(null)
@@ -70,6 +71,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<RuntimeContextValue['status']>('idle')
   const [error, setError] = useState('')
   const [version, setVersion] = useState('')
+  const [backendMeta, setBackendMeta] = useState(false)
   const [config, setConfig] = useState<PanelConfig | null>(null)
   const [proxies, setProxies] = useState<Record<string, ProxyNode>>({})
   const [providers, setProviders] = useState<Record<string, ProxyProvider>>({})
@@ -94,6 +96,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       setStatus('idle')
       setError('')
       setVersion('')
+      setBackendMeta(false)
       setConfig(null)
       setProxies({})
       setProviders({})
@@ -114,6 +117,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
     runtimeInstanceRef.current = client.instance.id
     if (switchedInstance) {
       setVersion('')
+      setBackendMeta(false)
       setConfig(null)
       setProxies({})
       setProviders({})
@@ -128,6 +132,28 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       setTraffic({})
     }
 
+    // Native sing-box is gRPC. Keep the REST client from being used against it
+    // until a gRPC-Web transport is added.
+    if (resolveBackendProfile(activeInstance).api === 'singbox') {
+      setStatus('idle')
+      setError('')
+      setVersion('')
+      setBackendMeta(false)
+      setConfig(null)
+      setProxies({})
+      setProviders({})
+      setRules([])
+      setRuleProviders([])
+      setLogs([])
+      setActiveConnections([])
+      setClosedConnections([])
+      setDownloadTotal(undefined)
+      setUploadTotal(undefined)
+      setMemory(undefined)
+      setTraffic({})
+      return
+    }
+
     let cancelled = false
     let connectionsSocket: WebSocket | null = null
     let trafficSocket: WebSocket | null = null
@@ -136,6 +162,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
     let previousConnections = new Map<string, ConnectionRecord>()
     let logSequence = 0
     let detectedVersion = ''
+    let detectedMeta = false
     let reconnectTimer: number | null = null
 
     const scheduleReconnect = () => {
@@ -182,6 +209,8 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
 
         detectedVersion = (versionInfo as VersionInfo).version ?? ''
         setVersion(detectedVersion)
+        detectedMeta = Boolean((versionInfo as VersionInfo).meta)
+        setBackendMeta(detectedMeta)
         setConfig(configInfo)
         setProxies(normalizeProxies(proxyInfo.proxies ?? {}))
         setProviders(providerInfo.providers ?? {})
@@ -196,12 +225,29 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         return
       }
 
-      connectionsSocket = client.connectionsSocket()
-      trafficSocket = client.trafficSocket()
-      memorySocket = isSingBoxBackend(activeInstance.kind, detectedVersion) ? null : client.memorySocket()
-      logsSocket = client.logsSocket()
+      const detectedProfile = resolveBackendProfile(activeInstance, detectedVersion, detectedMeta)
+      const canConnections = hasCapability(detectedProfile, 'connections', detectedVersion)
+      const canRuntimeStatus = hasCapability(detectedProfile, 'runtime-status', detectedVersion)
+      const canMemory = hasCapability(detectedProfile, 'memory', detectedVersion)
+      const canLogs = hasCapability(detectedProfile, 'logs', detectedVersion)
 
-      connectionsSocket.onmessage = (event) => {
+      // Do not keep values from a previous connection when the detected
+      // backend does not expose one of the streams.
+      if (!canConnections) {
+        setActiveConnections([])
+        setClosedConnections([])
+        setDownloadTotal(undefined)
+        setUploadTotal(undefined)
+      }
+      if (!canRuntimeStatus) setTraffic({})
+      if (!canMemory) setMemory(undefined)
+
+      connectionsSocket = canConnections ? client.connectionsSocket() : null
+      trafficSocket = canRuntimeStatus ? client.trafficSocket() : null
+      memorySocket = canMemory ? client.memorySocket() : null
+      logsSocket = canLogs ? client.logsSocket() : null
+
+      if (connectionsSocket) connectionsSocket.onmessage = (event) => {
         if (cancelled) return
         let raw: unknown
         try {
@@ -226,8 +272,12 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
           previousConnections = currentConnections
           setActiveConnections(active)
           setClosedConnections((current) => [...closed, ...current].slice(0, 80))
-          setMemory(raw.memory)
-          appendHistory({ memory: raw.memory ?? 0, connections: active.length })
+          if (canMemory) {
+            setMemory(raw.memory)
+            appendHistory({ memory: raw.memory ?? 0, connections: active.length })
+          } else {
+            appendHistory({ connections: active.length })
+          }
           setDownloadTotal(raw.downloadTotal)
           setUploadTotal(raw.uploadTotal)
           return
@@ -244,7 +294,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         setUploadTotal(payload.uploadTotal)
       }
 
-      trafficSocket.onmessage = (event) => {
+      if (trafficSocket) trafficSocket.onmessage = (event) => {
         if (cancelled) return
         try {
           const payload = JSON.parse(String(event.data)) as TrafficSnapshot
@@ -268,7 +318,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      logsSocket.onmessage = (event) => {
+      if (logsSocket) logsSocket.onmessage = (event) => {
         if (cancelled) return
         try {
           const payload = JSON.parse(String(event.data)) as { type?: string; payload?: string }
@@ -290,24 +340,30 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      connectionsSocket.onerror = () => {
-        if (!cancelled) setError('connections websocket disconnected')
+      if (connectionsSocket) {
+        connectionsSocket.onerror = () => {
+          if (!cancelled) setError('connections websocket disconnected')
+        }
+        connectionsSocket.onclose = scheduleReconnect
       }
-      trafficSocket.onerror = () => {
-        if (!cancelled) setError('traffic websocket disconnected')
+      if (trafficSocket) {
+        trafficSocket.onerror = () => {
+          if (!cancelled) setError('traffic websocket disconnected')
+        }
+        trafficSocket.onclose = scheduleReconnect
       }
       if (memorySocket) {
         memorySocket.onerror = () => {
           if (!cancelled) setError('memory websocket disconnected')
         }
+        memorySocket.addEventListener('close', scheduleReconnect)
       }
-      logsSocket.onerror = () => {
-        if (!cancelled) setError('logs websocket disconnected')
+      if (logsSocket) {
+        logsSocket.onerror = () => {
+          if (!cancelled) setError('logs websocket disconnected')
+        }
+        logsSocket.onclose = scheduleReconnect
       }
-      connectionsSocket.onclose = scheduleReconnect
-      trafficSocket.onclose = scheduleReconnect
-      memorySocket?.addEventListener('close', scheduleReconnect)
-      logsSocket.onclose = scheduleReconnect
     }
 
     load()
@@ -343,8 +399,9 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       clearLogs: () => setLogs([]),
       history: activeInstance ? historyByInstance[activeInstance.id] ?? [] : [],
       client,
+      backendProfile: resolveBackendProfile(activeInstance ?? undefined, version, backendMeta),
     }),
-    [status, error, version, config, proxies, providers, rules, ruleProviders, logs, activeConnections, closedConnections, downloadTotal, uploadTotal, memory, traffic, historyByInstance, client, activeInstance],
+    [status, error, version, backendMeta, config, proxies, providers, rules, ruleProviders, logs, activeConnections, closedConnections, downloadTotal, uploadTotal, memory, traffic, historyByInstance, client, activeInstance],
   )
 
   return <RuntimeContext.Provider value={value}>{children}</RuntimeContext.Provider>

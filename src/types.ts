@@ -1,9 +1,12 @@
-export type BackendKind = 'clash' | 'singbox'
+export type BackendKind = 'clash' | 'mihomo' | 'singbox'
+export type BackendApiKind = 'clashapi' | 'singbox'
 
 export type BackendInstance = {
   id: string
   label: string
   kind: BackendKind
+  /** Native sing-box API is gRPC; old instances default to the Clash REST surface. */
+  api?: BackendApiKind
   protocol: 'http' | 'https'
   host: string
   port: string
@@ -24,6 +27,7 @@ export type ProxyNode = {
   extra?: Record<string, { alive: boolean; history: { time: string; delay: number }[] }>
   hidden?: boolean
   selectable?: boolean
+  fixed?: string
   testUrl?: string
   providerName?: string
   icon?: string
@@ -178,4 +182,5 @@ export type MemorySnapshot = {
 
 export type VersionInfo = {
   version?: string
+  meta?: boolean
 }

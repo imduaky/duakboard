@@ -2,36 +2,18 @@ import { ArrowDown, ArrowUp, Copy, Network, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { useMemo, useRef, useState } from 'react'
 import { useEffect } from 'react'
-import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
+import { JsonViewer } from '../components/JsonViewer'
 import { EmptyState, IconButton, Input, Panel, ToolbarItem, TopbarPortal } from '../components/Ui'
+import { useInstances } from '../state/instances'
 import { useRuntime } from '../state/runtime'
 import type { ConnectionRecord } from '../types'
 import { formatRelativeTime, formatSpeed } from '../utils/format'
+import { hasPanelCapability } from '../utils/capabilities'
 
 type ConnectionTab = 'active' | 'closed' | 'all'
 type SortKey = 'host' | 'type' | 'rule' | 'chains' | 'download' | 'start'
 type SortDirection = 'asc' | 'desc'
-
-const jsonTokenPattern = /("(?:\\.|[^"\\])*")(?=\s*:)|("(?:\\.|[^"\\])*")|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(\btrue\b|\bfalse\b)|(\bnull\b)/g
-
-function highlightJson(value: unknown) {
-  const source = JSON.stringify(value, null, 2) ?? 'null'
-  const parts: ReactNode[] = []
-  let cursor = 0
-  let match: RegExpExecArray | null
-  let index = 0
-  jsonTokenPattern.lastIndex = 0
-
-  while ((match = jsonTokenPattern.exec(source))) {
-    if (match.index > cursor) parts.push(source.slice(cursor, match.index))
-    const className = match[1] ? 'json-key' : match[2] ? 'json-string' : match[3] ? 'json-number' : match[4] ? 'json-boolean' : 'json-null'
-    parts.push(<span className={className} key={`${match.index}-${index}`}>{match[0]}</span>)
-    cursor = match.index + match[0].length
-    index += 1
-  }
-  if (cursor < source.length) parts.push(source.slice(cursor))
-  return parts
-}
 
 function getHost(connection: ConnectionRecord) {
   return connection.metadata.host || connection.metadata.sniffHost || connection.metadata.remoteDestination || connection.metadata.destinationIP || connection.id
@@ -166,7 +148,7 @@ function ConnectionDetails({ connection, onClose, onCloseConnection }: { connect
             <div className="detail-grid">
               {values.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}
             </div>
-          </> : <pre className="detail-raw">{highlightJson(connection)}</pre>}
+          </> : <JsonViewer className="detail-raw" value={connection} />}
         </div>
       </section>
     </div>
@@ -174,7 +156,9 @@ function ConnectionDetails({ connection, onClose, onCloseConnection }: { connect
 }
 
 export function ConnectionsPage() {
+  const { activeInstance } = useInstances()
   const runtime = useRuntime()
+  const canManageConnections = hasPanelCapability(runtime.backendProfile, 'connections', runtime.version)
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState<ConnectionTab>('active')
   const [sort, setSort] = useState<SortKey>('download')
@@ -183,6 +167,10 @@ export function ConnectionsPage() {
   const [columnWidths, setColumnWidths] = useState({ close: 38, host: 240, type: 120, rule: 230, chains: 250, download: 150 })
 
   const columnTemplate = `${columnWidths.close}px ${columnWidths.host}px ${columnWidths.type}px ${columnWidths.rule}px ${columnWidths.chains}px ${columnWidths.download}px`
+
+  useEffect(() => {
+    setSelected(null)
+  }, [activeInstance?.id])
 
   const changeSort = (next: SortKey) => {
     if (sort === next) {
@@ -253,7 +241,7 @@ export function ConnectionsPage() {
   }, [query, runtime.activeConnections, runtime.closedConnections, sort, sortDirection, tab])
 
   const closeAll = async () => {
-    if (!runtime.client) return
+    if (!runtime.client || !canManageConnections) return
     await runtime.client.deleteAllConnections().catch(() => {})
     runtime.refresh()
   }
@@ -296,7 +284,7 @@ export function ConnectionsPage() {
             </div>
           </ToolbarItem>
           <ToolbarItem id="connection-search" grow><Input type="search" value={query} onChange={setQuery} placeholder="Search host, process, rule" /></ToolbarItem>
-          <ToolbarItem id="connection-close-all"><IconButton label="Close all connections" icon={<X size={16} />} onClick={closeAll} /></ToolbarItem>
+          {canManageConnections ? <ToolbarItem id="connection-close-all"><IconButton label="Close all connections" icon={<X size={16} />} onClick={closeAll} /></ToolbarItem> : null}
         </div>
       </TopbarPortal>
 
@@ -322,7 +310,7 @@ export function ConnectionsPage() {
                 onClick={() => openDetails(connection, closed)}
                 onKeyDown={(event) => handleRowKeyDown(connection, event, closed)}
               >
-                {!closed && runtime.client ? (
+                {!closed && runtime.client && canManageConnections ? (
                   <button className="connection-close" title="Close connection" aria-label="Close connection" onClick={async (event) => {
                     event.stopPropagation()
                     await runtime.client?.deleteConnection(connection.id).catch(() => {})
@@ -356,7 +344,7 @@ export function ConnectionsPage() {
         <ConnectionDetails
           connection={selected.connection}
           onClose={() => setSelected(null)}
-          onCloseConnection={!selected.closed && runtime.client ? async () => {
+          onCloseConnection={!selected.closed && runtime.client && canManageConnections ? async () => {
             await runtime.client?.deleteConnection(selected.connection.id).catch(() => {})
             runtime.refresh()
           } : undefined}

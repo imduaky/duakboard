@@ -1,4 +1,4 @@
-import type { BackendInstance, BackendKind } from '../types'
+import type { BackendApiKind, BackendInstance, BackendKind } from '../types'
 
 export function normalizeBasePath(basePath: string) {
   if (!basePath) return ''
@@ -35,19 +35,23 @@ export function instanceWsUrl(
 export function parseBootstrapInstance(search: string): Partial<BackendInstance> | null {
   const query = new URLSearchParams(search)
   const host = query.get('hostname') || query.get('host')
-  const port = query.get('port')
+  const rawPort = query.get('port')?.trim() || ''
 
-  if (!host || !port) return null
+  if (!host) return null
+  if (rawPort && (!/^\d{1,5}$/.test(rawPort) || Number(rawPort) < 1 || Number(rawPort) > 65535)) return null
 
-  const kind = (query.get('kind') as BackendKind | null) ?? 'clash'
+  const rawKind = query.get('kind')
+  const kind: BackendKind = rawKind === 'mihomo' || rawKind === 'singbox' ? rawKind : 'clash'
+  const api = query.get('api') as BackendApiKind | null
   const protocol = query.get('protocol')
 
   return {
-    label: query.get('label') || `${host}:${port}`,
+    label: query.get('label') || `${host}${rawPort ? `:${rawPort}` : ''}`,
     kind,
+    ...(api === 'singbox' || api === 'clashapi' ? { api } : {}),
     protocol: protocol === 'https' ? 'https' : 'http',
     host,
-    port,
+    port: rawPort,
     basePath: query.get('secondaryPath') || query.get('basePath') || '',
     token: query.get('secret') || '',
   }

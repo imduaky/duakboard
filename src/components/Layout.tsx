@@ -17,12 +17,13 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPanelClient } from '../api/client'
 import { useInstances } from '../state/instances'
 import { useRuntime } from '../state/runtime'
-import { formatBackendKind, formatBytes, formatSpeed } from '../utils/format'
+import { formatApiSurface, formatBackendKind, formatBytes, formatSpeed } from '../utils/format'
 import type { BackendInstance } from '../types'
 import { IconButton, Select } from './Ui'
 import { InstanceModal } from './InstanceModal'
 import { getCurrentMode, getModeField, getModeOptions } from '../utils/proxy'
 import { instanceBaseUrl } from '../utils/url'
+import { hasPanelCapability, resolveBackendProfile } from '../utils/capabilities'
 
 const links = [
   { id: 'overview', to: '/', label: 'Overview', icon: Activity },
@@ -83,8 +84,9 @@ function InstanceList({
         const version = isActive ? activeVersion || instanceHealth?.version : instanceHealth?.version
         const details = [
           formatBackendKind(instance.kind),
+          formatApiSurface(instance.api, instance.kind),
           instanceEndpoint(instance),
-          version ? `Version ${version}` : 'Version unavailable',
+          version ? `Version ${version}` : undefined,
           instance.description,
         ].filter(Boolean).join('\n')
 
@@ -98,7 +100,7 @@ function InstanceList({
             <span className={`status-dot status-dot--${tone}`} aria-label={tone === 'good' ? 'Available' : tone === 'bad' ? 'Unavailable' : 'Checking'} />
             <span className="instance-list__copy">
               <strong>{instance.label || instance.host || 'Unnamed instance'}</strong>
-              <small>{formatBackendKind(instance.kind)}</small>
+              <small>{formatApiSurface(instance.api, instance.kind)}</small>
             </span>
           </button>
         )
@@ -151,7 +153,7 @@ function InstancePicker({
         <div className="active-instance__avatar">{activeInitial}</div>
         <div className="active-instance__copy">
           <strong>{activeInstance?.label || 'No instance selected'}</strong>
-          <span>{activeInstance ? formatBackendKind(activeInstance.kind) : 'Add a backend to begin'}</span>
+          <span>{activeInstance ? formatApiSurface(activeInstance.api, activeInstance.kind) : 'Add a backend to begin'}</span>
         </div>
         <ChevronDown size={15} className="active-instance__chevron" />
       </summary>
@@ -168,7 +170,7 @@ function InstancePicker({
           >
             <span className={`instance-switcher__dot ${instance.id === activeId ? `instance-switcher__dot--${statusTone}` : ''}`} />
             <span>{instance.label || instance.host}</span>
-            <small>{formatBackendKind(instance.kind)}</small>
+            <small>{formatApiSurface(instance.api, instance.kind)}</small>
           </button>
         ))}
         <button className="instance-switcher__add" onClick={() => { closeMenu(); onAdd() }}>
@@ -195,7 +197,17 @@ export function Layout() {
   const [creatingInstance, setCreatingInstance] = useState(false)
   const [instanceHealth, setInstanceHealth] = useState<Record<string, InstanceHealth>>({})
 
-  const navItems = useMemo(() => navOrder.map((id) => links.find((item) => item.id === id)).filter((item): item is (typeof links)[number] => Boolean(item)), [navOrder])
+  const navItems = useMemo(() => navOrder
+    .map((id) => links.find((item) => item.id === id))
+    .filter((item): item is (typeof links)[number] => Boolean(item))
+    .filter((item) => {
+      if (!activeInstance || item.id === 'settings') return true
+      // Keep navigation available while a REST backend is still being
+      // probed. Once its version is known, capability gates remove routes
+      // that the backend cannot support.
+      if (!runtime.version && runtime.backendProfile.api !== 'singbox') return true
+      return hasPanelCapability(runtime.backendProfile, item.id === 'overview' ? 'runtime-status' : `${item.id}`, runtime.version)
+    }), [activeInstance, navOrder, runtime.backendProfile, runtime.version])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -215,6 +227,9 @@ export function Layout() {
 
     const checkInstances = async () => {
       const results = await Promise.all(instances.map(async (instance) => {
+        if (resolveBackendProfile(instance).api === 'singbox') {
+          return [instance.id, { tone: 'info' } satisfies InstanceHealth] as const
+        }
         try {
           const versionInfo = await createPanelClient(instance).probe()
           return [instance.id, { tone: 'good', version: versionInfo.version } satisfies InstanceHealth] as const
@@ -310,14 +325,14 @@ export function Layout() {
                 onClick={() => setTheme((current) => (current === 'light' ? 'dark' : 'light'))}
               />
             </div>
-            <div className="side__quick-controls">
+            {hasPanelCapability(runtime.backendProfile, 'configs', runtime.version) ? <div className="side__quick-controls">
               <Select
                 label="Mode"
                 value={getCurrentMode(runtime.config) || modeOptions[0] || ''}
                 onChange={changeMode}
                 options={modeOptions.map((mode) => ({ value: mode, label: mode }))}
               />
-            </div>
+            </div> : null}
           </div>
           <div className="telemetry-grid">
             <div className="telemetry-item">

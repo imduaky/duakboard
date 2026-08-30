@@ -100,6 +100,7 @@ export function LogsPage() {
   useEffect(() => {
     selectionSession.current = null
     setSelectedSeqs(new Set())
+    setDisplayLogs([])
   }, [activeInstance?.id])
 
   useEffect(() => {

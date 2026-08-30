@@ -21,7 +21,7 @@ const InstancesContext = createContext<InstancesContextValue | null>(null)
 function dedupeByLabel(instances: BackendInstance[]) {
   const seen = new Set<string>()
   return instances.filter((item) => {
-    const key = `${item.kind}:${item.protocol}:${item.host}:${item.port}:${item.basePath}:${item.token}`
+    const key = `${item.kind}:${item.api ?? 'clashapi'}:${item.protocol}:${item.host}:${item.port}:${item.basePath}:${item.token}`
     if (seen.has(key)) return false
     seen.add(key)
     return true
@@ -40,6 +40,7 @@ export function InstancesProvider({ children }: { children: ReactNode }) {
       id: makeId(),
       label: bootstrap.label || 'New instance',
       kind: bootstrap.kind ?? 'clash',
+      api: bootstrap.api ?? 'clashapi',
       protocol: bootstrap.protocol ?? 'http',
       host: bootstrap.host ?? '',
       port: bootstrap.port ?? '',
@@ -92,6 +93,7 @@ export function InstancesProvider({ children }: { children: ReactNode }) {
             id,
             label: payload.label.trim() || 'Instance',
             kind: payload.kind,
+            api: payload.api ?? 'clashapi',
             protocol: payload.protocol,
             host: payload.host.trim(),
             port: payload.port.trim(),

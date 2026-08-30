@@ -1,12 +1,13 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import type { BackendInstance, BackendKind } from '../types'
+import type { BackendApiKind, BackendInstance, BackendKind } from '../types'
 import { Button, IconButton, Input, Select } from './Ui'
 
 const empty: Omit<BackendInstance, 'id'> = {
   label: '',
   kind: 'clash',
+  api: 'clashapi',
   protocol: 'http',
   host: '',
   port: '',
@@ -32,6 +33,7 @@ export function InstanceModal({
       setForm({
         label: initial.label,
         kind: initial.kind,
+        api: initial.api ?? 'clashapi',
         protocol: initial.protocol,
         host: initial.host,
         port: initial.port,
@@ -83,14 +85,30 @@ export function InstanceModal({
         <div className="modal__body">
           <Input label="Label" value={form.label} onChange={(value) => setForm((current) => ({ ...current, label: value }))} />
           <Select
-            label="API"
+            label="Backend"
             value={form.kind}
-            onChange={(value) => setForm((current) => ({ ...current, kind: value as BackendKind }))}
+            onChange={(value) => setForm((current) => ({
+              ...current,
+              kind: value as BackendKind,
+              api: value === 'singbox' ? current.api : 'clashapi',
+            }))}
             options={[
-              { value: 'clash', label: 'Clash API' },
-              { value: 'singbox', label: 'sing-box API' },
+              { value: 'clash', label: 'Clash' },
+              { value: 'mihomo', label: 'Mihomo' },
+              { value: 'singbox', label: 'sing-box' },
             ]}
           />
+          {form.kind === 'singbox' ? (
+            <Select
+              label="API"
+              value={form.api ?? 'clashapi'}
+              onChange={(value) => setForm((current) => ({ ...current, api: value as BackendApiKind }))}
+              options={[
+                { value: 'clashapi', label: 'Clash API compatibility' },
+                { value: 'singbox', label: 'sing-box API' },
+              ]}
+            />
+          ) : null}
           <Select
             label="Protocol"
             value={form.protocol}
