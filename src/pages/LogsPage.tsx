@@ -5,36 +5,41 @@ import { Badge, EmptyState, IconButton, Input, Panel, Select, Toggle, ToolbarIte
 import { useRuntime } from '../state/runtime'
 import { useInstances } from '../state/instances'
 import type { LogRecord } from '../types'
+import { useTranslation } from '../i18n'
+import { useSessionState } from '../utils/sessionState'
 import { isSingBoxBackend } from '../utils/proxy'
-
-const levels = [
-  { value: 'trace', label: 'Trace' },
-  { value: 'debug', label: 'Debug' },
-  { value: 'info', label: 'Info' },
-  { value: 'warning', label: 'Warning' },
-  { value: 'error', label: 'Error' },
-  { value: 'fatal', label: 'Fatal' },
-  { value: 'panic', label: 'Panic' },
-]
 
 function logText(log: LogRecord) {
   return `[${new Date(log.time).toISOString()}] [${log.type}] ${log.payload}`
 }
 
+const logLevelRank: Record<string, number> = { panic: 0, fatal: 1, error: 2, warning: 3, warn: 3, info: 4, debug: 5, trace: 6 }
+
 type SelectionAction = 'add' | 'remove'
 type SelectionSession = { action: SelectionAction } | null
 
 export function LogsPage() {
+  const { t, locale } = useTranslation()
   const runtime = useRuntime()
   const { activeInstance } = useInstances()
-  const singBoxBackend = isSingBoxBackend(activeInstance?.kind, runtime.version)
-  const [query, setQuery] = useState('')
-  const [level, setLevel] = useState('info')
-  const [autoRefresh, setAutoRefresh] = useState(true)
-  const [displayLogs, setDisplayLogs] = useState<LogRecord[]>(runtime.logs)
+  const singBoxBackend = isSingBoxBackend(activeInstance?.kind, runtime.version, activeInstance?.api)
+  const instanceId = activeInstance?.id ?? runtime.client?.instance.id ?? 'default'
+  const [query, setQuery] = useSessionState(`logs:${instanceId}:query`, '')
+  const [level, setLevel] = useSessionState(`logs:${instanceId}:level`, 'info')
+  const [autoRefresh, setAutoRefresh] = useSessionState(`logs:${instanceId}:autoRefresh`, true)
+  const [displayLogs, setDisplayLogs] = useSessionState<LogRecord[]>(`logs:${instanceId}:display`, runtime.logs)
   const [selectedSeqs, setSelectedSeqs] = useState<Set<number>>(() => new Set())
   const selectionSession = useRef<SelectionSession>(null)
   const [selecting, setSelecting] = useState(false)
+  const levels = [
+    { value: 'trace', label: t('Trace') },
+    { value: 'debug', label: t('Debug') },
+    { value: 'info', label: t('Info') },
+    { value: 'warning', label: t('Warning') },
+    { value: 'error', label: t('Error') },
+    { value: 'fatal', label: t('Fatal') },
+    { value: 'panic', label: t('Panic') },
+  ]
 
   useEffect(() => {
     if (autoRefresh) setDisplayLogs(runtime.logs)
@@ -43,7 +48,9 @@ export function LogsPage() {
   const logs = useMemo(() => {
     const text = query.trim().toLowerCase()
     return displayLogs.filter((log) => {
-      const levelMatch = log.type.toLowerCase() === level
+      // Log level controls are thresholds, matching both Clash REST and the
+      // native sing-box stream. Info therefore includes warnings and errors.
+      const levelMatch = (logLevelRank[log.type.toLowerCase()] ?? 4) <= (logLevelRank[level] ?? 4)
       const textMatch = !text || `${log.type} ${log.payload}`.toLowerCase().includes(text)
       return levelMatch && textMatch
     })
@@ -100,7 +107,6 @@ export function LogsPage() {
   useEffect(() => {
     selectionSession.current = null
     setSelectedSeqs(new Set())
-    setDisplayLogs([])
   }, [activeInstance?.id])
 
   useEffect(() => {
@@ -159,24 +165,25 @@ export function LogsPage() {
     runtime.clearLogs()
     setDisplayLogs([])
     setSelectedSeqs(new Set())
+    if (singBoxBackend) void runtime.client?.clearLogs().catch(() => {})
   }
 
   const refreshView = () => setDisplayLogs(runtime.logs)
   const selectionIcon = allSelected ? <Check size={15} /> : partiallySelected ? <Minus size={15} /> : <ListChecks size={15} />
-  const selectionLabel = allSelected ? 'Clear visible log selection' : partiallySelected ? 'Select all visible logs' : 'Select all visible logs'
+  const selectionLabel = allSelected ? t('Clear visible log selection') : t('Select all visible logs')
 
   return (
     <>
       <TopbarPortal>
         <div className="topbar-tool topbar-tool--logs">
-          <ToolbarItem id="log-level"><Select ariaLabel="Log level" value={level} onChange={setLevel} options={levels} /></ToolbarItem>
-          <ToolbarItem id="log-search" grow><Input type="search" ariaLabel="Search logs" value={query} onChange={setQuery} placeholder="Search log messages" /></ToolbarItem>
+          <ToolbarItem id="log-level"><Select ariaLabel={t('Log level')} value={level} onChange={setLevel} options={levels} /></ToolbarItem>
+          <ToolbarItem id="log-search" grow><Input type="search" ariaLabel={t('Search logs')} value={query} onChange={setQuery} placeholder={t('Search log messages')} /></ToolbarItem>
           <ToolbarItem id="log-count"><span className="topbar-tool__count">{logs.length}/{runtime.logs.length}</span></ToolbarItem>
-          <ToolbarItem id="log-auto-refresh"><Toggle ariaLabel={autoRefresh ? 'Pause automatic log refresh' : 'Enable automatic log refresh'} checked={autoRefresh} onChange={setAutoRefresh} icon={autoRefresh ? <Play size={14} /> : <Pause size={14} />} /></ToolbarItem>
-          <ToolbarItem id="log-refresh"><IconButton label="Refresh visible logs" icon={<RefreshCw size={15} />} disabled={autoRefresh} onClick={refreshView} /></ToolbarItem>
+          <ToolbarItem id="log-auto-refresh"><Toggle ariaLabel={t(autoRefresh ? 'Pause automatic log refresh' : 'Enable automatic log refresh')} checked={autoRefresh} onChange={setAutoRefresh} icon={autoRefresh ? <Play size={14} /> : <Pause size={14} />} /></ToolbarItem>
+          <ToolbarItem id="log-refresh"><IconButton label={t('Refresh visible logs')} icon={<RefreshCw size={15} />} disabled={autoRefresh} onClick={refreshView} /></ToolbarItem>
           <ToolbarItem id="log-select-all"><IconButton label={selectionLabel} icon={selectionIcon} disabled={!logs.length} onClick={toggleAll} /></ToolbarItem>
-          <ToolbarItem id="log-copy"><IconButton label="Copy selected logs" icon={<Copy size={15} />} disabled={!selectedLogs.length} onClick={() => { void copySelected() }} /></ToolbarItem>
-          <ToolbarItem id="log-clear"><IconButton label="Clear logs" icon={<Trash2 size={16} />} onClick={clearLogs} /></ToolbarItem>
+          <ToolbarItem id="log-copy"><IconButton label={t('Copy selected logs')} icon={<Copy size={15} />} disabled={!selectedLogs.length} onClick={() => { void copySelected() }} /></ToolbarItem>
+          <ToolbarItem id="log-clear"><IconButton label={t('Clear logs')} icon={<Trash2 size={16} />} onClick={clearLogs} /></ToolbarItem>
         </div>
       </TopbarPortal>
 
@@ -197,8 +204,8 @@ export function LogsPage() {
                     aria-selected={selected}
                   >
                     <span className="log-row__seq">#{log.seq}</span>
-                    <span className="log-row__time">{new Date(log.time).toLocaleTimeString()}</span>
-                    <Badge tone={tone}>{log.type}</Badge>
+                    <span className="log-row__time">{new Date(log.time).toLocaleTimeString(locale)}</span>
+                    <Badge tone={tone}>{t(log.type.charAt(0).toUpperCase() + log.type.slice(1))}</Badge>
                     <code>{log.payload}</code>
                   </div>
                 )
@@ -206,7 +213,7 @@ export function LogsPage() {
             </div>
           </Panel>
         ) : (
-          <EmptyState title="No logs" description={query || level !== 'info' ? 'No log message matches the current filters.' : 'Runtime logs will appear after the active backend is connected.'} action={<FileText size={20} />} />
+          <EmptyState title={t('No logs')} description={query || level !== 'info' ? t('No log message matches the current filters.') : t('Runtime logs will appear after the active backend is connected.')} action={<FileText size={20} />} />
         )}
       </div>
     </>

@@ -17,7 +17,7 @@ export type ApiCapability = {
   variants: readonly CapabilityVariant[]
   since: Partial<Record<CapabilityVariant, string>>
   panel: boolean
-  route?: 'overview' | 'proxies' | 'connections' | 'logs'
+  route?: 'overview' | 'proxies' | 'connections' | 'logs' | 'services'
 }
 
 /*
@@ -38,7 +38,7 @@ export const API_CAPABILITIES: readonly ApiCapability[] = [
     variants: ['clash', 'mihomo', 'singbox-clashapi', 'singbox-api'], panel: true, route: 'logs',
   },
   {
-    id: 'runtime-status', label: 'Traffic and connection status', category: 'Runtime', endpoint: 'WS /traffic, /connections | SubscribeStatus', since: { clash: '0.1.0', mihomo: '0.1.0', 'singbox-clashapi': '1.0.0', 'singbox-api': '1.14.0' },
+    id: 'runtime-status', label: 'Traffic and connection status', category: 'Runtime', endpoint: 'WS /traffic, /connections | SubscribeStatus/SubscribeConnections', since: { clash: '0.1.0', mihomo: '0.1.0', 'singbox-clashapi': '1.0.0', 'singbox-api': '1.14.0' },
     variants: ['clash', 'mihomo', 'singbox-clashapi', 'singbox-api'], panel: true, route: 'overview',
   },
   {
@@ -59,7 +59,7 @@ export const API_CAPABILITIES: readonly ApiCapability[] = [
   },
   {
     id: 'proxy-providers', label: 'Proxy providers and health checks', category: 'Proxy routing', endpoint: 'GET/PUT /providers/proxies', since: { clash: '0.17.0', mihomo: '0.17.0', 'singbox-clashapi': '1.0.0' },
-    variants: ['clash', 'mihomo', 'singbox-clashapi'], panel: true, route: 'proxies',
+    variants: ['clash', 'mihomo'], panel: true, route: 'proxies',
   },
   {
     id: 'proxy-provider-node', label: 'Provider node health checks', category: 'Proxy routing', endpoint: 'GET /providers/proxies/:provider/:name/healthcheck', since: { mihomo: '1.16.0' },
@@ -82,8 +82,8 @@ export const API_CAPABILITIES: readonly ApiCapability[] = [
     variants: ['clash', 'mihomo', 'singbox-clashapi'], panel: true,
   },
   {
-    id: 'memory', label: 'Memory usage', category: 'Runtime', endpoint: 'GET/WS /memory', since: { clash: '1.14.4', mihomo: '1.14.4', 'singbox-clashapi': '1.3.0' },
-    variants: ['clash', 'mihomo', 'singbox-clashapi'], panel: true, route: 'overview',
+    id: 'memory', label: 'Memory usage', category: 'Runtime', endpoint: 'GET/WS /memory | SubscribeStatus', since: { clash: '1.14.4', mihomo: '1.14.4', 'singbox-clashapi': '1.3.0', 'singbox-api': '1.14.0' },
+    variants: ['clash', 'mihomo', 'singbox-clashapi', 'singbox-api'], panel: true, route: 'overview',
   },
   {
     id: 'group-control', label: 'Proxy group selection', category: 'Proxy routing', endpoint: 'PUT /proxies/:name | SelectOutbound', since: { clash: '0.1.0', mihomo: '0.1.0', 'singbox-clashapi': '1.0.0', 'singbox-api': '1.14.0' },
@@ -142,6 +142,9 @@ export const API_CAPABILITIES: readonly ApiCapability[] = [
   {
     id: 'notifications', label: 'Notifications', category: 'Native sing-box', endpoint: 'SubscribeNotifications', since: { 'singbox-api': '1.14.0' }, variants: ['singbox-api'], panel: false,
   },
+  {
+    id: 'native-services', label: 'Native service tools', category: 'Native sing-box', endpoint: 'NetworkQuality/STUN/Tailscale/Taildrop/USBIP/VPN', since: { 'singbox-api': '1.14.0' }, variants: ['singbox-api'], panel: true, route: 'services',
+  },
 ]
 
 export function resolveBackendProfile(
@@ -149,12 +152,14 @@ export function resolveBackendProfile(
   version = '',
   meta = false,
 ): BackendProfile {
-  const family: BackendFamily = instance?.kind === 'singbox' || /sing[- ]?box/i.test(version)
+  const api: BackendApiKind = instance?.api === 'singbox' ? 'singbox' : 'clashapi'
+  // Native sing-box is explicitly selected. For Clash API instances, the
+  // version response distinguishes sing-box's compatibility router from
+  // Mihomo's standard Clash API.
+  void meta
+  const family: BackendFamily = api === 'singbox' || /sing[- ]?box/i.test(version)
     ? 'singbox'
-    : instance?.kind === 'mihomo' || meta || /mihomo|metacubex|clash[. ]meta|\bmeta\b/i.test(version)
-      ? 'mihomo'
-      : 'clash'
-  const api: BackendApiKind = family === 'singbox' && instance?.api === 'singbox' ? 'singbox' : 'clashapi'
+    : 'mihomo'
   return { family, api }
 }
 
@@ -194,8 +199,8 @@ function compareVersion(left: ParsedVersion, right: ParsedVersion) {
 function isVersionSupported(capability: ApiCapability, profile: BackendProfile, version: string) {
   const since = capability.since[variantFor(profile)]
   if (!since) return false
-  // Native sing-box exposes GetVersion through gRPC. Until the native
-  // transport is connected, the explicitly selected API surface is the gate.
+  // Native sing-box exposes GetVersion through gRPC. The selected native
+  // surface is enough to gate capabilities before the first probe completes.
   if (profile.api === 'singbox' && !version) return true
   const current = parseVersion(version)
   const minimum = parseVersion(since)
@@ -217,6 +222,11 @@ export function hasCapability(profile: BackendProfile, id: string, version = '')
 }
 
 export function hasPanelCapability(profile: BackendProfile, id: string, version = '') {
+  if (profile.api === 'singbox' && id === 'configs') {
+    // Native sing-box exposes mode through Get/SetClashMode rather than the
+    // Clash REST /configs resource, but the shared quick mode control can use it.
+    return hasCapability(profile, 'native-mode', version)
+  }
   const capability = API_CAPABILITIES.find((item) => item.id === id)
-  return Boolean(capability?.panel && profile.api === 'clashapi' && hasCapability(profile, id, version))
+  return Boolean(capability?.panel && hasCapability(profile, id, version))
 }

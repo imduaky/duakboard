@@ -10,21 +10,26 @@ import { useRuntime } from '../state/runtime'
 import type { ConnectionRecord } from '../types'
 import { formatRelativeTime, formatSpeed } from '../utils/format'
 import { hasPanelCapability } from '../utils/capabilities'
+import { useTranslation } from '../i18n'
+import { useSessionState } from '../utils/sessionState'
 
 type ConnectionTab = 'active' | 'closed' | 'all'
-type SortKey = 'host' | 'type' | 'rule' | 'chains' | 'download' | 'start'
+type SortKey = 'host' | 'type' | 'rule' | 'chains' | 'download' | 'upload' | 'start'
 type SortDirection = 'asc' | 'desc'
 
 function getHost(connection: ConnectionRecord) {
-  return connection.metadata.host || connection.metadata.sniffHost || connection.metadata.remoteDestination || connection.metadata.destinationIP || connection.id
+  const host = String(connection.metadata.host || connection.metadata.sniffHost || connection.metadata.remoteDestination || connection.metadata.destinationIP || connection.id)
+  const port = String(connection.metadata.destinationPort || '').trim()
+  if (!port || host.endsWith(`:${port}`) || host.endsWith(`]:${port}`)) return host
+  return host.includes(':') && !host.startsWith('[') ? `[${host}]:${port}` : `${host}:${port}`
 }
 
 function getProcess(connection: ConnectionRecord) {
   return connection.metadata.process || connection.metadata.processPath?.split(/[\\/]/).pop() || '-'
 }
 
-function getChains(connection: ConnectionRecord) {
-  return connection.chains.join('  >  ') || 'Direct'
+function getChains(connection: ConnectionRecord, directLabel = 'Direct') {
+  return connection.chains.join('  >  ') || directLabel
 }
 
 function getInbound(connection: ConnectionRecord) {
@@ -58,6 +63,7 @@ async function copyText(value: string) {
 }
 
 function ConnectionDetails({ connection, onClose, onCloseConnection }: { connection: ConnectionRecord; onClose: () => void; onCloseConnection?: () => Promise<void> }) {
+  const { t, locale } = useTranslation()
   const [tab, setTab] = useState<'overview' | 'raw'>('overview')
   const [copied, setCopied] = useState(false)
   const [closing, setClosing] = useState(false)
@@ -71,14 +77,14 @@ function ConnectionDetails({ connection, onClose, onCloseConnection }: { connect
   }, [onClose])
 
   const values = [
-    ['Host', getHost(connection)],
-    ['Destination', connection.metadata.remoteDestination || connection.metadata.destinationIP || '-'],
-    ['Source', connection.metadata.sourceIP ? `${connection.metadata.sourceIP}:${connection.metadata.sourcePort || ''}` : '-'],
-    ['Inbound', getInbound(connection)],
-    ['Process', getProcess(connection)],
-    ['Network', `${connection.metadata.network || '-'}${connection.metadata.type ? ` · ${connection.metadata.type}` : ''}`],
-    ['Rule', `${connection.rule || '-'}${connection.rulePayload ? `: ${connection.rulePayload}` : ''}`],
-    ['Started', new Date(connection.start).toLocaleString()],
+    [t('Host'), getHost(connection)],
+    [t('Destination'), connection.metadata.remoteDestination || connection.metadata.destinationIP || '-'],
+    [t('Source'), connection.metadata.sourceIP ? `${connection.metadata.sourceIP}:${connection.metadata.sourcePort || ''}` : '-'],
+    [t('Inbound'), getInbound(connection)],
+    [t('Process'), getProcess(connection)],
+    [t('Network'), `${connection.metadata.network || '-'}${connection.metadata.type ? ` · ${connection.metadata.type}` : ''}`],
+    [t('Rule'), `${connection.rule || '-'}${connection.rulePayload ? `: ${connection.rulePayload}` : ''}`],
+    [t('Started'), new Date(connection.start).toLocaleString(locale)],
   ]
 
   const switchWithSwipe = (deltaX: number, deltaY: number) => {
@@ -123,26 +129,26 @@ function ConnectionDetails({ connection, onClose, onCloseConnection }: { connect
 
   return createPortal((
     <div className="detail-backdrop" role="presentation" onClick={onClose}>
-      <section className="detail-modal" role="dialog" aria-modal="true" aria-label="Connection details" onClick={(event) => event.stopPropagation()} onWheel={handleWheel} onPointerDown={handlePointerDown} onPointerUp={handlePointerUp} onPointerCancel={() => { swipeStart.current = null }}>
+      <section className="detail-modal" role="dialog" aria-modal="true" aria-label={t('Connection details')} onClick={(event) => event.stopPropagation()} onWheel={handleWheel} onPointerDown={handlePointerDown} onPointerUp={handlePointerUp} onPointerCancel={() => { swipeStart.current = null }}>
         <header className="detail-modal__head">
           <div>
-            <p className="eyebrow">Connection details</p>
+            <p className="eyebrow">{t('Connection details')}</p>
             <h2>{getHost(connection)}</h2>
           </div>
-          <IconButton label="Close details" icon={<X size={17} />} onClick={onClose} />
+          <IconButton label={t('Close details')} icon={<X size={17} />} onClick={onClose} />
         </header>
-        <div className="detail-modal__tabs" role="tablist" aria-label="Connection detail view">
-          <button className={tab === 'overview' ? 'is-active' : ''} onClick={() => setTab('overview')} role="tab" aria-selected={tab === 'overview'}>Overview</button>
-          <button className={tab === 'raw' ? 'is-active' : ''} onClick={() => setTab('raw')} role="tab" aria-selected={tab === 'raw'}>Raw</button>
+        <div className="detail-modal__tabs" role="tablist" aria-label={t('Connection detail view')}>
+          <button className={tab === 'overview' ? 'is-active' : ''} onClick={() => setTab('overview')} role="tab" aria-selected={tab === 'overview'}>{t('Overview')}</button>
+          <button className={tab === 'raw' ? 'is-active' : ''} onClick={() => setTab('raw')} role="tab" aria-selected={tab === 'raw'}>{t('Raw')}</button>
           <div className="detail-modal__tab-actions">
-            <IconButton label={copied ? 'Copied raw JSON' : 'Copy raw JSON'} icon={<Copy size={15} />} onClick={copyRaw} />
-            {onCloseConnection ? <IconButton label="Close connection" icon={<X size={15} />} tone="danger" disabled={closing} onClick={() => { void closeConnection() }} /> : null}
+            <IconButton label={copied ? t('Copied raw JSON') : t('Copy raw JSON')} icon={<Copy size={15} />} onClick={copyRaw} />
+            {onCloseConnection ? <IconButton label={t('Close connection')} icon={<X size={15} />} tone="danger" disabled={closing} onClick={() => { void closeConnection() }} /> : null}
           </div>
         </div>
         <div className="detail-modal__body">
           {tab === 'overview' ? <>
             <div className="detail-chain">
-              <span>Proxy chain</span>
+              <span>{t('Proxy chain')}</span>
               <strong>{connection.chains.length ? connection.chains.join('  ›  ') : '-'}</strong>
             </div>
             <div className="detail-grid">
@@ -156,17 +162,19 @@ function ConnectionDetails({ connection, onClose, onCloseConnection }: { connect
 }
 
 export function ConnectionsPage() {
+  const { t } = useTranslation()
   const { activeInstance } = useInstances()
   const runtime = useRuntime()
   const canManageConnections = hasPanelCapability(runtime.backendProfile, 'connections', runtime.version)
-  const [query, setQuery] = useState('')
-  const [tab, setTab] = useState<ConnectionTab>('active')
-  const [sort, setSort] = useState<SortKey>('download')
-  const [sortDirection, setSortDirection] = useState<SortDirection>('desc')
-  const [selected, setSelected] = useState<{ connection: ConnectionRecord; closed: boolean } | null>(null)
-  const [columnWidths, setColumnWidths] = useState({ close: 38, host: 240, type: 120, rule: 230, chains: 250, download: 150 })
+  const instanceId = activeInstance?.id ?? runtime.client?.instance.id ?? 'default'
+  const [query, setQuery] = useSessionState(`connections:${instanceId}:query`, '')
+  const [tab, setTab] = useSessionState<ConnectionTab>(`connections:${instanceId}:tab`, 'active')
+  const [sort, setSort] = useSessionState<SortKey>(`connections:${instanceId}:sort`, 'download')
+  const [sortDirection, setSortDirection] = useSessionState<SortDirection>(`connections:${instanceId}:sortDirection`, 'desc')
+  const [selected, setSelected] = useSessionState<{ connection: ConnectionRecord; closed: boolean } | null>(`connections:${instanceId}:selected`, null)
+  const [columnWidths, setColumnWidths] = useSessionState(`connections:${instanceId}:columns`, { close: 38, host: 240, type: 120, rule: 230, chains: 250, download: 150, upload: 150 })
 
-  const columnTemplate = `${columnWidths.close}px ${columnWidths.host}px ${columnWidths.type}px ${columnWidths.rule}px ${columnWidths.chains}px ${columnWidths.download}px`
+  const columnTemplate = `${columnWidths.close}px ${columnWidths.host}px ${columnWidths.type}px ${columnWidths.rule}px ${columnWidths.chains}px ${columnWidths.download}px ${columnWidths.upload}px`
 
   useEffect(() => {
     setSelected(null)
@@ -178,7 +186,7 @@ export function ConnectionsPage() {
       return
     }
     setSort(next)
-    setSortDirection(next === 'download' || next === 'start' ? 'desc' : 'asc')
+    setSortDirection(next === 'download' || next === 'upload' || next === 'start' ? 'desc' : 'asc')
   }
 
   const startResize = (key: keyof typeof columnWidths, event: ReactPointerEvent<HTMLSpanElement>) => {
@@ -233,6 +241,7 @@ export function ConnectionsPage() {
         if (sort === 'rule') result = `${a.connection.rule || ''} ${a.connection.rulePayload || ''}`.localeCompare(`${b.connection.rule || ''} ${b.connection.rulePayload || ''}`)
         if (sort === 'chains') result = getChains(a.connection).localeCompare(getChains(b.connection))
         if (sort === 'download') result = a.connection.download - b.connection.download
+        if (sort === 'upload') result = a.connection.upload - b.connection.upload
         if (sort === 'start') result = new Date(a.connection.start).getTime() - new Date(b.connection.start).getTime()
         if (sortDirection === 'desc') result *= -1
         if (result !== 0) return result
@@ -260,7 +269,7 @@ export function ConnectionsPage() {
   const tableStyle = { '--connection-columns': columnTemplate } as CSSProperties
   const header = (key: SortKey, label: string, resizeKey: keyof typeof columnWidths) => {
     const active = sort === key
-    return <div className="connection-table-head__cell">
+    return <div className="connection-table-head__cell" data-column={key}>
       <button className={active ? 'is-active' : ''} onClick={() => changeSort(key)} aria-sort={active ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'}>{label}{active ? (sortDirection === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />) : null}</button>
       <span className="connection-table-head__resizer" onPointerDown={(event) => startResize(resizeKey, event)} aria-hidden="true" />
     </div>
@@ -271,11 +280,11 @@ export function ConnectionsPage() {
       <TopbarPortal>
         <div className="topbar-tool topbar-tool--connections">
           <ToolbarItem id="connection-status">
-            <div className="segmented-tabs" role="tablist" aria-label="Connection status">
+            <div className="segmented-tabs" role="tablist" aria-label={t('Connection status')}>
               {([
-                ['active', 'Active', runtime.activeConnections.length],
-                ['closed', 'Closed', runtime.closedConnections.length],
-                ['all', 'All', runtime.activeConnections.length + runtime.closedConnections.length],
+                ['active', t('Active'), runtime.activeConnections.length],
+                ['closed', t('Closed'), runtime.closedConnections.length],
+                ['all', t('All'), runtime.activeConnections.length + runtime.closedConnections.length],
               ] as const).map(([value, label, count]) => (
                 <button key={value} className={tab === value ? 'is-active' : ''} onClick={() => setTab(value)} role="tab" aria-selected={tab === value}>
                   {label}<span>{count}</span>
@@ -283,8 +292,8 @@ export function ConnectionsPage() {
               ))}
             </div>
           </ToolbarItem>
-          <ToolbarItem id="connection-search" grow><Input type="search" value={query} onChange={setQuery} placeholder="Search host, process, rule" /></ToolbarItem>
-          {canManageConnections ? <ToolbarItem id="connection-close-all"><IconButton label="Close all connections" icon={<X size={16} />} onClick={closeAll} /></ToolbarItem> : null}
+          <ToolbarItem id="connection-search" grow><Input type="search" value={query} onChange={setQuery} placeholder={t('Search host, process, rule')} /></ToolbarItem>
+          {canManageConnections ? <ToolbarItem id="connection-close-all"><IconButton label={t('Close all connections')} icon={<X size={16} />} onClick={closeAll} /></ToolbarItem> : null}
         </div>
       </TopbarPortal>
 
@@ -293,12 +302,13 @@ export function ConnectionsPage() {
         {rows.length ? (
           <div className="connection-list">
             <div className="connection-table-head" style={tableStyle}>
-              <span>Close</span>
-              {header('host', 'Host', 'host')}
-              {header('type', 'Type', 'type')}
-              {header('rule', 'Rule', 'rule')}
-              {header('chains', 'Chains', 'chains')}
-              {header('download', 'Download', 'download')}
+              <span className="connection-table-head__close">{t('Close')}</span>
+              {header('host', t('Host'), 'host')}
+              {header('type', t('Type'), 'type')}
+              {header('rule', t('Rule'), 'rule')}
+              {header('chains', t('Chains'), 'chains')}
+              {header('download', t('Download'), 'download')}
+              {header('upload', t('Upload'), 'upload')}
             </div>
             {rows.map(({ connection, closed }) => (
               <div
@@ -311,7 +321,7 @@ export function ConnectionsPage() {
                 onKeyDown={(event) => handleRowKeyDown(connection, event, closed)}
               >
                 {!closed && runtime.client && canManageConnections ? (
-                  <button className="connection-close" title="Close connection" aria-label="Close connection" onClick={async (event) => {
+                  <button className="connection-close" title={t('Close connection')} aria-label={t('Close connection')} onClick={async (event) => {
                     event.stopPropagation()
                     await runtime.client?.deleteConnection(connection.id).catch(() => {})
                     runtime.refresh()
@@ -324,18 +334,16 @@ export function ConnectionsPage() {
                 <div className="connection-row__type" title={connection.metadata.sourceIP || undefined}>{connection.metadata.network || '-'}{connection.metadata.type ? ` / ${connection.metadata.type}` : ''}</div>
                 <div className="connection-row__rule">
                   <strong>{connection.rule || '-'}</strong>
-                  <span>{connection.rulePayload || 'matched'}</span>
+                  {connection.rulePayload ? <span>{connection.rulePayload}</span> : null}
                 </div>
-                <div className="connection-row__chains" title={getChains(connection)}>{getChains(connection)}</div>
-                <div className="connection-row__traffic" title={formatRelativeTime(connection.start)}>
-                  <span className="traffic-down"><ArrowDown size={13} />{formatSpeed(connection.downloadSpeed ?? 0)}</span>
-                  <span className="traffic-up"><ArrowUp size={13} />{formatSpeed(connection.uploadSpeed ?? 0)}</span>
-                </div>
+                <div className="connection-row__chains" title={getChains(connection, t('Direct'))}>{getChains(connection, t('Direct'))}</div>
+                <div className="connection-row__traffic traffic-down" title={formatRelativeTime(connection.start)}><ArrowDown size={13} />{formatSpeed(connection.downloadSpeed ?? 0)}</div>
+                <div className="connection-row__traffic traffic-up" title={formatRelativeTime(connection.start)}><ArrowUp size={13} />{formatSpeed(connection.uploadSpeed ?? 0)}</div>
               </div>
             ))}
           </div>
         ) : (
-          <EmptyState title="No connections" description={query ? 'No connection matches the current search.' : 'Active and recently closed connections will appear here.'} />
+          <EmptyState title={t('No connections')} description={query ? t('No connection matches the current search.') : t('Active and recently closed connections will appear here.')} />
         )}
         </Panel>
       </div>

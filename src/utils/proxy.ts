@@ -1,4 +1,4 @@
-import type { PanelConfig, ProxyNode } from '../types'
+import type { BackendApiKind, PanelConfig, ProxyNode } from '../types'
 
 export function isProxyGroup(node: ProxyNode) {
   return Array.isArray(node.all) && node.all.length > 0
@@ -9,8 +9,8 @@ export function isGlobalGroupName(name: string) {
   return value === 'global' || value === '全局'
 }
 
-export function isSingBoxBackend(kind: string | undefined, version: string | undefined) {
-  return kind === 'singbox' || /sing[- ]?box/i.test(version ?? '')
+export function isSingBoxBackend(kind: string | undefined, version: string | undefined, api?: BackendApiKind) {
+  return api === 'singbox' || kind === 'singbox' || /sing[- ]?box/i.test(version ?? '')
 }
 
 export function findGlobalGroup(proxies: Record<string, ProxyNode>) {

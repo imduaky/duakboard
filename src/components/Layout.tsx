@@ -11,9 +11,10 @@ import {
   Plus,
   Settings,
   Sun,
+  Wrench,
 } from 'lucide-react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPanelClient } from '../api/client'
 import { useInstances } from '../state/instances'
 import { useRuntime } from '../state/runtime'
@@ -24,17 +25,20 @@ import { InstanceModal } from './InstanceModal'
 import { getCurrentMode, getModeField, getModeOptions } from '../utils/proxy'
 import { instanceBaseUrl } from '../utils/url'
 import { hasPanelCapability, resolveBackendProfile } from '../utils/capabilities'
+import { localeOptions, useTranslation } from '../i18n'
 
 const links = [
   { id: 'overview', to: '/', label: 'Overview', icon: Activity },
   { id: 'proxies', to: '/proxies', label: 'Proxies', icon: Gauge },
   { id: 'connections', to: '/connections', label: 'Connections', icon: Cable },
   { id: 'logs', to: '/logs', label: 'Logs', icon: FileText },
+  { id: 'services', to: '/services', label: 'Services', icon: Wrench },
   { id: 'settings', to: '/settings', label: 'Settings', icon: Settings },
 ]
 
-const navStorageKey = 'duakboard.navOrder'
+const navStorageKey = 'duakboard.navOrder.v2'
 const defaultNavOrder = links.map((item) => item.id)
+const routeScrollPositions = new Map<string, number>()
 
 function readNavOrder() {
   if (typeof window === 'undefined') return defaultNavOrder
@@ -75,18 +79,20 @@ function InstanceList({
   onSelect: (id: string) => void
   onEdit: (instance: BackendInstance) => void
 }) {
+  const { t } = useTranslation()
   return (
-    <div className="instance-list" aria-label="Instances">
+    <div className="instance-list" aria-label={t('Instances')}>
       {instances.length ? instances.map((instance) => {
         const isActive = instance.id === activeId
         const instanceHealth = health[instance.id]
         const tone = isActive ? activeStatus : instanceHealth?.tone ?? 'info'
         const version = isActive ? activeVersion || instanceHealth?.version : instanceHealth?.version
+        const detectedProfile = resolveBackendProfile(instance, version ?? '')
         const details = [
-          formatBackendKind(instance.kind),
-          formatApiSurface(instance.api, instance.kind),
+          t(formatBackendKind(detectedProfile.family)),
+          t(formatApiSurface(detectedProfile.api)),
           instanceEndpoint(instance),
-          version ? `Version ${version}` : undefined,
+          version ? t('Version {version}', { version }) : undefined,
           instance.description,
         ].filter(Boolean).join('\n')
 
@@ -97,14 +103,14 @@ function InstanceList({
             title={details}
             onClick={() => isActive ? onEdit(instance) : onSelect(instance.id)}
           >
-            <span className={`status-dot status-dot--${tone}`} aria-label={tone === 'good' ? 'Available' : tone === 'bad' ? 'Unavailable' : 'Checking'} />
+            <span className={`status-dot status-dot--${tone}`} aria-label={t(tone === 'good' ? 'Available' : tone === 'bad' ? 'Unavailable' : 'Checking')} />
             <span className="instance-list__copy">
-              <strong>{instance.label || instance.host || 'Unnamed instance'}</strong>
-              <small>{formatApiSurface(instance.api, instance.kind)}</small>
+              <strong>{instance.label || instance.host || t('Unnamed instance')}</strong>
+              <small>{t(formatBackendKind(detectedProfile.family))}</small>
             </span>
           </button>
         )
-      }) : <span className="instance-list__empty">No instances configured</span>}
+      }) : <span className="instance-list__empty">{t('No instances configured')}</span>}
     </div>
   )
 }
@@ -113,6 +119,7 @@ function InstancePicker({
   instances,
   activeId,
   activeInstance,
+  activeVersion,
   statusTone,
   compact = false,
   mobileOnly = false,
@@ -123,6 +130,7 @@ function InstancePicker({
   instances: ReturnType<typeof useInstances>['instances']
   activeId: string
   activeInstance: ReturnType<typeof useInstances>['activeInstance']
+  activeVersion: string
   statusTone: 'good' | 'bad' | 'info'
   compact?: boolean
   mobileOnly?: boolean
@@ -130,8 +138,10 @@ function InstancePicker({
   onAdd: () => void
   onEdit: (instance: ReturnType<typeof useInstances>['instances'][number]) => void
 }) {
+  const { t } = useTranslation()
   const menuRef = useRef<HTMLDetailsElement>(null)
   const activeInitial = activeInstance?.label?.slice(0, 1).toUpperCase() ?? 'D'
+  const activeProfile = resolveBackendProfile(activeInstance ?? undefined, activeVersion)
 
   useEffect(() => {
     const closeOnOutsidePointer = (event: PointerEvent) => {
@@ -152,8 +162,8 @@ function InstancePicker({
       <summary className="active-instance">
         <div className="active-instance__avatar">{activeInitial}</div>
         <div className="active-instance__copy">
-          <strong>{activeInstance?.label || 'No instance selected'}</strong>
-          <span>{activeInstance ? formatApiSurface(activeInstance.api, activeInstance.kind) : 'Add a backend to begin'}</span>
+          <strong>{activeInstance?.label || t('No instance selected')}</strong>
+          <span>{activeInstance ? t(formatBackendKind(activeProfile.family)) : t('Add a backend to begin')}</span>
         </div>
         <ChevronDown size={15} className="active-instance__chevron" />
       </summary>
@@ -170,12 +180,12 @@ function InstancePicker({
           >
             <span className={`instance-switcher__dot ${instance.id === activeId ? `instance-switcher__dot--${statusTone}` : ''}`} />
             <span>{instance.label || instance.host}</span>
-            <small>{formatApiSurface(instance.api, instance.kind)}</small>
+            <small>{t(formatApiSurface(instance.api))}</small>
           </button>
         ))}
         <button className="instance-switcher__add" onClick={() => { closeMenu(); onAdd() }}>
           <Plus size={15} />
-          <span>Add instance</span>
+          <span>{t('Add instance')}</span>
         </button>
       </div>
     </details>
@@ -183,9 +193,24 @@ function InstancePicker({
 }
 
 export function Layout() {
+  const { t, locale, setLocale } = useTranslation()
   const { instances, activeId, setActiveId, activeInstance, upsertInstance } = useInstances()
   const runtime = useRuntime()
   const location = useLocation()
+  const contentScrollRef = useRef<HTMLDivElement>(null)
+  const scrollKey = `${activeId}:${location.pathname}${location.search}`
+
+  useLayoutEffect(() => {
+    const element = contentScrollRef.current
+    if (!element) return
+    element.scrollTop = routeScrollPositions.get(scrollKey) ?? 0
+    const save = () => routeScrollPositions.set(scrollKey, element.scrollTop)
+    element.addEventListener('scroll', save, { passive: true })
+    return () => {
+      save()
+      element.removeEventListener('scroll', save)
+    }
+  }, [scrollKey])
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     if (typeof window === 'undefined') return 'light'
     return window.localStorage.getItem('duakboard.theme') === 'dark' ? 'dark' : 'light'
@@ -201,6 +226,7 @@ export function Layout() {
     .map((id) => links.find((item) => item.id === id))
     .filter((item): item is (typeof links)[number] => Boolean(item))
     .filter((item) => {
+      if (item.id === 'services') return Boolean(activeInstance) && hasPanelCapability(runtime.backendProfile, 'native-services', runtime.version)
       if (!activeInstance || item.id === 'settings') return true
       // Keep navigation available while a REST backend is still being
       // probed. Once its version is known, capability gates remove routes
@@ -227,9 +253,6 @@ export function Layout() {
 
     const checkInstances = async () => {
       const results = await Promise.all(instances.map(async (instance) => {
-        if (resolveBackendProfile(instance).api === 'singbox') {
-          return [instance.id, { tone: 'info' } satisfies InstanceHealth] as const
-        }
         try {
           const versionInfo = await createPanelClient(instance).probe()
           return [instance.id, { tone: 'good', version: versionInfo.version } satisfies InstanceHealth] as const
@@ -277,7 +300,7 @@ export function Layout() {
     <div className="shell">
       <aside className="side">
         <div className="side__top">
-          <nav className="nav" aria-label="Primary navigation">
+          <nav className="nav" aria-label={t('Primary navigation')}>
             {navItems.map((item) => {
               const Icon = item.icon
               return (
@@ -294,7 +317,7 @@ export function Layout() {
                   onDragEnd={() => { setDraggingNav(null); setDropTargetNav(null) }}
                 >
                   <Icon size={16} />
-                  <span>{item.label}</span>
+                  <span>{t(item.label)}</span>
                 </NavLink>
               )
             })}
@@ -305,8 +328,8 @@ export function Layout() {
         <div className="side__telemetry">
           <div className="side__quick-settings">
             <div className="side__section-head">
-              <div className="side__label">Instances</div>
-              <IconButton label="Add instance" icon={<Plus size={15} />} onClick={openCreateInstance} />
+              <div className="side__label">{t('Instances')}</div>
+              <IconButton label={t('Add instance')} icon={<Plus size={15} />} onClick={openCreateInstance} />
             </div>
             <InstanceList
               instances={instances}
@@ -318,47 +341,60 @@ export function Layout() {
               onEdit={openEditInstance}
             />
             <div className="side__section-head side__section-head--subsection">
-              <div className="side__label">Quick settings</div>
+              <div className="side__label">{t('Quick settings')}</div>
               <IconButton
-                label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+                label={t(theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme')}
                 icon={theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
                 onClick={() => setTheme((current) => (current === 'light' ? 'dark' : 'light'))}
               />
             </div>
             {hasPanelCapability(runtime.backendProfile, 'configs', runtime.version) ? <div className="side__quick-controls">
               <Select
-                label="Mode"
+                label={t('Mode')}
                 value={getCurrentMode(runtime.config) || modeOptions[0] || ''}
                 onChange={changeMode}
                 options={modeOptions.map((mode) => ({ value: mode, label: mode }))}
               />
             </div> : null}
+            <div className="side__quick-controls">
+              <Select
+                label={t('Language')}
+                value={locale}
+                onChange={(value) => setLocale(value as typeof locale)}
+                options={localeOptions.map((option) => ({ value: option.value, label: t(option.label) }))}
+              />
+            </div>
           </div>
           <div className="telemetry-grid">
-            <div className="telemetry-item">
+            {runtime.backendProfile.api === 'clashapi' ? <div className="telemetry-item">
               <Cable size={14} />
               <strong>{runtime.activeConnections.length}</strong>
-              <small>{runtime.closedConnections.length} closed</small>
-            </div>
+              <small>{t('{count} closed', { count: runtime.closedConnections.length })}</small>
+            </div> : null}
             <div className="telemetry-item">
               <Cpu size={14} />
-              <strong>{runtime.memory == null ? '-' : formatBytes(runtime.memory)}</strong>
-              <small>in use</small>
+              <strong>{runtime.runtimeStatus?.memory != null ? formatBytes(runtime.runtimeStatus.memory) : runtime.memory == null ? '-' : formatBytes(runtime.memory)}</strong>
+              <small>{t('in use')}</small>
             </div>
             <div className="telemetry-item">
               <ArrowDown size={14} className="telemetry-item__down" />
               <strong>{formatSpeed(runtime.traffic.down ?? runtime.downloadTotal)}</strong>
-              <small>{formatBytes(runtime.downloadTotal)} total</small>
+              <small>{formatBytes(runtime.downloadTotal)} {t('total')}</small>
             </div>
             <div className="telemetry-item">
               <ArrowUp size={14} className="telemetry-item__up" />
               <strong>{formatSpeed(runtime.traffic.up ?? runtime.uploadTotal)}</strong>
-              <small>{formatBytes(runtime.uploadTotal)} total</small>
+              <small>{formatBytes(runtime.uploadTotal)} {t('total')}</small>
             </div>
+            {runtime.runtimeStatus ? <>
+              <div className="telemetry-item telemetry-item--native"><Activity size={14} /><strong>{runtime.runtimeStatus.goroutines}</strong><small>{t('Goroutines')}</small></div>
+              <div className="telemetry-item"><Cable size={14} /><strong>{runtime.runtimeStatus.connectionsIn}</strong><small>{t('Inbound')}</small></div>
+              <div className="telemetry-item"><Cable size={14} /><strong>{runtime.runtimeStatus.connectionsOut}</strong><small>{t('Outbound')}</small></div>
+            </> : null}
           </div>
           <div className="side__footer-meta">
-            <span>{activeInstance ? instanceBaseUrl(activeInstance) : 'No backend configured'}</span>
-            <span>{runtime.version ? `${formatBackendKind(activeInstance?.kind)} ${runtime.version}` : runtime.error || 'Waiting for backend'}</span>
+            <span>{activeInstance ? instanceBaseUrl(activeInstance) : t('No backend configured')}</span>
+            <span>{runtime.version ? `${t(formatBackendKind(runtime.backendProfile.family))} ${runtime.version}` : runtime.error || t('Waiting for backend')}</span>
           </div>
         </div>
       </aside>
@@ -370,6 +406,7 @@ export function Layout() {
                 instances={instances}
                 activeId={activeId}
                 activeInstance={activeInstance}
+                activeVersion={runtime.version}
                 statusTone={statusTone}
                 compact
                 mobileOnly
@@ -385,15 +422,20 @@ export function Layout() {
           {navItems.map((item) => {
             const Icon = item.icon
             return (
-              <NavLink key={item.to} to={item.to} end={item.to === '/'}>
+                <NavLink key={item.to} to={item.to} end={item.to === '/'} onClick={(event) => {
+                  if (item.id === 'services' && location.pathname === '/services') {
+                    event.preventDefault()
+                    window.dispatchEvent(new Event('duakboard:services-home'))
+                  }
+                }}>
                 <Icon size={16} />
-                {item.label}
+                {t(item.label)}
               </NavLink>
             )
           })}
         </nav>
 
-        <div className="content__scroll">
+        <div className="content__scroll" ref={contentScrollRef}>
           <div className="content__inner" key={location.pathname}>
             <Outlet />
           </div>

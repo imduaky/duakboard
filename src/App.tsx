@@ -4,6 +4,7 @@ import { ConnectionsPage } from './pages/ConnectionsPage'
 import { OverviewPage } from './pages/OverviewPage'
 import { ProxiesPage } from './pages/ProxiesPage'
 import { SettingsPage } from './pages/SettingsPage'
+import { ServicesPage } from './pages/ServicesPage'
 import { LogsPage } from './pages/LogsPage'
 
 function Shell() {
@@ -24,6 +25,7 @@ export function App() {
           <Route path="/proxies" element={<ProxiesPage />} />
           <Route path="/logs" element={<LogsPage />} />
           <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/services" element={<ServicesPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

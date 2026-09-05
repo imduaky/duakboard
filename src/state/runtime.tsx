@@ -1,11 +1,13 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPanelClient } from '../api/client'
+import type { PanelSocket } from '../api/client'
 import type {
   ClashConnectionSnapshot,
   ConnectionRecord,
   ConnectionSnapshot,
   MemorySnapshot,
+  NativeRuntimeStatus,
   PanelConfig,
   ProxyNode,
   ProxyProvider,
@@ -34,6 +36,7 @@ type RuntimeContextValue = {
   downloadTotal?: number
   uploadTotal?: number
   memory?: number
+  runtimeStatus: NativeRuntimeStatus | null
   traffic: TrafficSnapshot
   refresh: () => void
   clearLogs: () => void
@@ -56,6 +59,32 @@ function normalizeProxies(raw: Record<string, ProxyNode>) {
       },
     ]),
   )
+}
+
+function normalizeRules(raw: Rule[]) {
+  return raw.map((rule, index) => ({
+    ...rule,
+    // sing-box's Clash API intentionally omits Mihomo's index field.
+    index: Number.isFinite(rule.index) ? rule.index : index,
+  }))
+}
+
+function normalizeProxyProviders(raw: unknown): Record<string, ProxyProvider> {
+  if (Array.isArray(raw)) {
+    return Object.fromEntries(raw
+      .filter((item): item is ProxyProvider => Boolean(item && typeof item === 'object' && typeof (item as ProxyProvider).name === 'string'))
+      .map((item) => [item.name, item]))
+  }
+  if (!raw || typeof raw !== 'object') return {}
+  return raw as Record<string, ProxyProvider>
+}
+
+function normalizeRuleProviders(raw: unknown): RuleProvider[] {
+  if (Array.isArray(raw)) {
+    return raw.filter((item): item is RuleProvider => Boolean(item && typeof item === 'object'))
+  }
+  if (!raw || typeof raw !== 'object') return []
+  return Object.values(raw as Record<string, RuleProvider>)
 }
 
 function isClashConnectionSnapshot(value: unknown): value is ClashConnectionSnapshot {
@@ -83,6 +112,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
   const [downloadTotal, setDownloadTotal] = useState<number | undefined>(undefined)
   const [uploadTotal, setUploadTotal] = useState<number | undefined>(undefined)
   const [memory, setMemory] = useState<number | undefined>(undefined)
+  const [runtimeStatus, setRuntimeStatus] = useState<NativeRuntimeStatus | null>(null)
   const [traffic, setTraffic] = useState<TrafficSnapshot>({})
   const [historyByInstance, setHistoryByInstance] = useState<Record<string, TelemetryPoint[]>>({})
   const [tick, setTick] = useState(0)
@@ -108,6 +138,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       setDownloadTotal(undefined)
       setUploadTotal(undefined)
       setMemory(undefined)
+      setRuntimeStatus(null)
       setTraffic({})
       return
     }
@@ -129,41 +160,21 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       setDownloadTotal(undefined)
       setUploadTotal(undefined)
       setMemory(undefined)
+      setRuntimeStatus(null)
       setTraffic({})
-    }
-
-    // Native sing-box is gRPC. Keep the REST client from being used against it
-    // until a gRPC-Web transport is added.
-    if (resolveBackendProfile(activeInstance).api === 'singbox') {
-      setStatus('idle')
-      setError('')
-      setVersion('')
-      setBackendMeta(false)
-      setConfig(null)
-      setProxies({})
-      setProviders({})
-      setRules([])
-      setRuleProviders([])
-      setLogs([])
-      setActiveConnections([])
-      setClosedConnections([])
-      setDownloadTotal(undefined)
-      setUploadTotal(undefined)
-      setMemory(undefined)
-      setTraffic({})
-      return
     }
 
     let cancelled = false
-    let connectionsSocket: WebSocket | null = null
-    let trafficSocket: WebSocket | null = null
-    let memorySocket: WebSocket | null = null
-    let logsSocket: WebSocket | null = null
+    let connectionsSocket: PanelSocket | null = null
+    let trafficSocket: PanelSocket | null = null
+    let memorySocket: PanelSocket | null = null
+    let logsSocket: PanelSocket | null = null
     let previousConnections = new Map<string, ConnectionRecord>()
     let logSequence = 0
     let detectedVersion = ''
     let detectedMeta = false
     let reconnectTimer: number | null = null
+    let pollTimer: number | null = null
 
     const scheduleReconnect = () => {
       if (cancelled || reconnectTimer != null) return
@@ -213,9 +224,9 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         setBackendMeta(detectedMeta)
         setConfig(configInfo)
         setProxies(normalizeProxies(proxyInfo.proxies ?? {}))
-        setProviders(providerInfo.providers ?? {})
-        setRules(ruleInfo.rules ?? [])
-        setRuleProviders(Object.values(ruleProviderInfo.providers ?? {}))
+        setProviders(normalizeProxyProviders(providerInfo.providers))
+        setRules(normalizeRules(ruleInfo.rules ?? []))
+        setRuleProviders(normalizeRuleProviders(ruleProviderInfo.providers))
         setStatus('ready')
       } catch (err) {
         if (cancelled) return
@@ -240,11 +251,16 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         setUploadTotal(undefined)
       }
       if (!canRuntimeStatus) setTraffic({})
+      if (!canRuntimeStatus) setRuntimeStatus(null)
       if (!canMemory) setMemory(undefined)
 
       connectionsSocket = canConnections ? client.connectionsSocket() : null
       trafficSocket = canRuntimeStatus ? client.trafficSocket() : null
-      memorySocket = canMemory ? client.memorySocket() : null
+      // Native sing-box includes memory and runtime counters in the same
+      // SubscribeStatus stream used for traffic. Opening a second status
+      // stream only duplicates websocket traffic, so keep the dedicated
+      // memory stream for Clash REST backends.
+      memorySocket = canMemory && detectedProfile.api !== 'singbox' ? client.memorySocket() : null
       logsSocket = canLogs ? client.logsSocket() : null
 
       if (connectionsSocket) connectionsSocket.onmessage = (event) => {
@@ -297,8 +313,20 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       if (trafficSocket) trafficSocket.onmessage = (event) => {
         if (cancelled) return
         try {
-          const payload = JSON.parse(String(event.data)) as TrafficSnapshot
+          const payload = JSON.parse(String(event.data)) as TrafficSnapshot & Partial<NativeRuntimeStatus>
           setTraffic(payload)
+          if (detectedProfile.api === 'singbox' && typeof (payload as TrafficSnapshot & Partial<NativeRuntimeStatus>).goroutines === 'number') {
+            const statusPayload = payload as TrafficSnapshot & Partial<NativeRuntimeStatus>
+            setRuntimeStatus({
+              memory: Number(statusPayload.memory ?? 0),
+              goroutines: Number(statusPayload.goroutines ?? 0),
+              connectionsIn: Number(statusPayload.connectionsIn ?? 0),
+              connectionsOut: Number(statusPayload.connectionsOut ?? 0),
+              trafficAvailable: Boolean(statusPayload.trafficAvailable),
+            })
+            setMemory(Number(statusPayload.memory ?? 0))
+            appendHistory({ memory: Number(statusPayload.memory ?? 0) })
+          }
           appendHistory({ down: payload.down ?? 0, up: payload.up ?? 0 })
         } catch {
           // Ignore malformed frames from a reconnecting backend.
@@ -324,13 +352,19 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
           const payload = JSON.parse(String(event.data)) as { type?: string; payload?: string }
           const message = payload?.payload
           if (typeof message !== 'string') return
+          if (payload.type === 'reset') {
+            setLogs([])
+            return
+          }
           logSequence += 1
           setLogs((current) => [
             ...current,
             {
               seq: logSequence,
               time: new Date().toISOString(),
-              type: payload.type ?? 'info',
+              // sing-box calls the warning level `warn`; Mihomo uses
+              // `warning`. Keep one UI value so filtering works for both.
+              type: payload.type === 'warn' ? 'warning' : payload.type ?? 'info',
               payload: message,
               connectionId: getSingBoxLogId(message),
             },
@@ -364,6 +398,32 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         }
         logsSocket.onclose = scheduleReconnect
       }
+
+      // REST snapshots and native group/config streams are not all exposed as
+      // subscriptions. Refresh their inexpensive snapshots in place so a
+      // backend change becomes visible without tearing down live sockets.
+      const pollSnapshots = async () => {
+        if (cancelled) return
+        try {
+          const [proxyInfo, configInfo, providerInfo, ruleInfo, ruleProviderInfo] = await Promise.all([
+            client.proxies().catch(() => null),
+            client.config().catch(() => null),
+            client.providers().catch(() => null),
+            client.rules().catch(() => null),
+            client.ruleProviders().catch(() => null),
+          ])
+          if (cancelled) return
+          if (proxyInfo?.proxies) setProxies(normalizeProxies(proxyInfo.proxies))
+          if (configInfo) setConfig(configInfo)
+          if (providerInfo?.providers) setProviders(normalizeProxyProviders(providerInfo.providers))
+          if (ruleInfo?.rules) setRules(normalizeRules(ruleInfo.rules))
+          if (ruleProviderInfo?.providers) setRuleProviders(normalizeRuleProviders(ruleProviderInfo.providers))
+        } catch {
+          // The live streams continue to provide telemetry when a snapshot is
+          // temporarily unavailable.
+        }
+      }
+      pollTimer = window.setInterval(() => { void pollSnapshots() }, 5000)
     }
 
     load()
@@ -371,6 +431,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true
       if (reconnectTimer != null) window.clearTimeout(reconnectTimer)
+      if (pollTimer != null) window.clearInterval(pollTimer)
       connectionsSocket?.close()
       trafficSocket?.close()
       memorySocket?.close()
@@ -394,6 +455,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       downloadTotal,
       uploadTotal,
       memory,
+      runtimeStatus,
       traffic,
       refresh: () => setTick((value) => value + 1),
       clearLogs: () => setLogs([]),
@@ -401,7 +463,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       client,
       backendProfile: resolveBackendProfile(activeInstance ?? undefined, version, backendMeta),
     }),
-    [status, error, version, backendMeta, config, proxies, providers, rules, ruleProviders, logs, activeConnections, closedConnections, downloadTotal, uploadTotal, memory, traffic, historyByInstance, client, activeInstance],
+    [status, error, version, backendMeta, config, proxies, providers, rules, ruleProviders, logs, activeConnections, closedConnections, downloadTotal, uploadTotal, memory, runtimeStatus, traffic, historyByInstance, client, activeInstance],
   )
 
   return <RuntimeContext.Provider value={value}>{children}</RuntimeContext.Provider>

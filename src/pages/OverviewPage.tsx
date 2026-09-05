@@ -8,6 +8,8 @@ import { useInstances } from '../state/instances'
 import { useRuntime } from '../state/runtime'
 import type { Rule } from '../types'
 import { formatBytes } from '../utils/format'
+import { hasPanelCapability } from '../utils/capabilities'
+import { useTranslation } from '../i18n'
 
 type RuleFlowPosition = { x: number; y: number }
 type RuleFlowSelectionEntry = { ruleKeys: string[]; targetKey: string; colorIndex: number }
@@ -144,6 +146,7 @@ function buildInitialPositions(rules: Rule[], targets: { name: string }[], layou
 }
 
 function RuleFlow({ rules, instanceKey }: { rules: Rule[]; instanceKey: string }) {
+  const { t } = useTranslation()
   const savedState = ruleFlowMemory.get(instanceKey)
   const scrollRef = useRef<HTMLDivElement>(null)
   const boardRef = useRef<HTMLDivElement>(null)
@@ -525,13 +528,13 @@ function RuleFlow({ rules, instanceKey }: { rules: Rule[]; instanceKey: string }
   return (
     <div className="rule-flow-wrap">
       <div className="rule-flow-actions">
-        <IconButton label="Clear rule flow selection" icon={<X size={14} />} disabled={!selection.length && !showSelectedOnly} onClick={() => setSelection([])} />
-        <IconButton label={showSelectedOnly ? 'Show all rule flow nodes' : 'Show selected rule flow nodes'} icon={showSelectedOnly ? <FilterX size={14} /> : <Filter size={14} />} active={showSelectedOnly} disabled={!selection.length && !showSelectedOnly} onClick={toggleSelectionFilter} />
-        <IconButton label="Reset rule flow layout" icon={<RotateCcw size={14} />} onClick={resetLayout} />
-        <span className="rule-flow-zoom-value" aria-label={`Rule flow zoom ${Math.round(zoom * 100)} percent`}>{Math.round(zoom * 100)}%</span>
-        <IconButton label="Zoom out rule flow" icon={<Minus size={14} />} disabled={zoom <= MIN_ZOOM} onClick={() => zoomAt(zoom - 0.1)} />
-        <IconButton label="Reset rule flow zoom" icon={<Maximize2 size={14} />} disabled={zoom === 1} onClick={() => zoomAt(1)} />
-        <IconButton label="Zoom in rule flow" icon={<Plus size={14} />} disabled={zoom >= MAX_ZOOM} onClick={() => zoomAt(zoom + 0.1)} />
+        <IconButton label={t('Clear rule flow selection')} icon={<X size={14} />} disabled={!selection.length && !showSelectedOnly} onClick={() => setSelection([])} />
+        <IconButton label={t(showSelectedOnly ? 'Show all rule flow nodes' : 'Show selected rule flow nodes')} icon={showSelectedOnly ? <FilterX size={14} /> : <Filter size={14} />} active={showSelectedOnly} disabled={!selection.length && !showSelectedOnly} onClick={toggleSelectionFilter} />
+        <IconButton label={t('Reset rule flow layout')} icon={<RotateCcw size={14} />} onClick={resetLayout} />
+        <span className="rule-flow-zoom-value" aria-label={t('Rule flow zoom {percent} percent', { percent: Math.round(zoom * 100) })}>{Math.round(zoom * 100)}%</span>
+        <IconButton label={t('Zoom out rule flow')} icon={<Minus size={14} />} disabled={zoom <= MIN_ZOOM} onClick={() => zoomAt(zoom - 0.1)} />
+        <IconButton label={t('Reset rule flow zoom')} icon={<Maximize2 size={14} />} disabled={zoom === 1} onClick={() => zoomAt(1)} />
+        <IconButton label={t('Zoom in rule flow')} icon={<Plus size={14} />} disabled={zoom >= MAX_ZOOM} onClick={() => zoomAt(zoom + 0.1)} />
       </div>
       <div className="rule-flow-scroll" ref={scrollRef}>
       <div className="rule-flow-zoom-space" style={{ width: `${boardWidth * zoom}px`, height: `${boardHeight * zoom}px` }}>
@@ -583,7 +586,7 @@ function RuleFlow({ rules, instanceKey }: { rules: Rule[]; instanceKey: string }
               role="button"
               tabIndex={0}
               aria-pressed={selected}
-              aria-label={`Rule ${index + 1}: ${rule.type}`}
+              aria-label={t('Rule {index}: {type}', { index: index + 1, type: rule.type })}
             >
               <span className="rule-flow-node__index">{String(index + 1).padStart(2, '0')}</span>
               <div>
@@ -613,7 +616,7 @@ function RuleFlow({ rules, instanceKey }: { rules: Rule[]; instanceKey: string }
               role="button"
               tabIndex={0}
               aria-pressed={selected}
-              aria-label={`Route target ${target.name}`}
+              aria-label={t('Route target {name}', { name: target.name })}
             >
               <span className="rule-flow-node__index rule-flow-node__index--target">{String(index + 1).padStart(2, '0')}</span>
               <span className="rule-flow-node__target-dot" aria-hidden="true" />
@@ -632,46 +635,49 @@ function RuleFlow({ rules, instanceKey }: { rules: Rule[]; instanceKey: string }
 }
 
 export function OverviewPage() {
+  const { t } = useTranslation()
   const runtime = useRuntime()
   const { activeInstance } = useInstances()
   const flowInstanceKey = activeInstance?.id ?? 'no-instance'
+  const canRules = hasPanelCapability(runtime.backendProfile, 'rules', runtime.version)
 
   return (
     <div className="stack overview-page">
       <div className="charts-grid">
-        <Panel title="Traffic history">
+        <Panel title={t('Traffic history')}>
           <TelemetryChart
             points={runtime.history}
             area
             yAxisFloor={64 * 1024}
             series={[
-              { key: 'down', label: 'Download', color: 'var(--good)' },
-              { key: 'up', label: 'Upload', color: 'var(--accent)' },
+              { key: 'down', label: t('Download'), color: 'var(--good)' },
+              { key: 'up', label: t('Upload'), color: 'var(--accent)' },
             ]}
             valueFormatter={(value) => `${formatBytes(value, 0)}/s`}
           />
         </Panel>
-        <Panel title="Connections history">
+        <Panel title={t('Connections history')}>
           <TelemetryChart
             points={runtime.history}
+            area
             yAxisFloor={10}
-            series={[{ key: 'connections', label: 'Connections', color: 'var(--warn)' }]}
+            series={[{ key: 'connections', label: t('Connections'), color: 'var(--warn)' }]}
             valueFormatter={(value) => String(Math.round(value))}
           />
         </Panel>
-        <Panel title="Memory history">
+        <Panel title={t('Memory history')}>
           <TelemetryChart
             points={runtime.history}
             area
             yAxisFloor={64 * 1024 * 1024}
-            series={[{ key: 'memory', label: 'Memory', color: 'var(--purple)' }]}
+            series={[{ key: 'memory', label: t('Memory'), color: 'var(--purple)' }]}
             valueFormatter={(value) => formatBytes(value, 0)}
           />
         </Panel>
       </div>
-      <Panel title="Rule flow" actions={<span className="rule-flow-count">{runtime.rules.length} rules</span>}>
-        {runtime.rules.length ? <RuleFlow key={flowInstanceKey} instanceKey={flowInstanceKey} rules={runtime.rules} /> : <div className="rule-flow-empty">Rules will appear after the active backend is connected.</div>}
-      </Panel>
+      {canRules ? <Panel title={t('Rule flow')} actions={<span className="rule-flow-count">{t('{count} rules', { count: runtime.rules.length })}</span>}>
+        {runtime.rules.length ? <RuleFlow key={flowInstanceKey} instanceKey={flowInstanceKey} rules={runtime.rules} /> : <div className="rule-flow-empty">{t('Rules will appear after the active backend is connected.')}</div>}
+      </Panel> : null}
     </div>
   )
 }

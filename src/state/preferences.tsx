@@ -3,10 +3,20 @@ import type { ReactNode } from 'react'
 import { readStorage, writeStorage } from '../utils/storage'
 import { useInstances } from './instances'
 
+export type ProxyGroupSettings = {
+  testUrl?: string
+  warningAt?: number
+  errorAt?: number
+  pinned?: boolean
+  colorEnabled?: boolean
+  color?: string
+}
+
 export type ProxyPreferences = {
   globalMode: string
   globalGroup: string
   breakConnectionsOnSwitch: boolean
+  groupSettings: Record<string, ProxyGroupSettings>
 }
 
 type PreferencesByInstance = Record<string, ProxyPreferences>
@@ -16,16 +26,24 @@ type PreferencesContextValue = {
   setGlobalMode: (value: string) => void
   setGlobalGroup: (value: string) => void
   setBreakConnectionsOnSwitch: (value: boolean) => void
+  setGroupSettings: (groupName: string, value: ProxyGroupSettings | null) => void
 }
 
 const STORAGE_KEY = 'duakboard.proxyPreferences'
-const emptyPreferences: ProxyPreferences = { globalMode: '', globalGroup: '', breakConnectionsOnSwitch: false }
+const emptyPreferences: ProxyPreferences = { globalMode: '', globalGroup: '', breakConnectionsOnSwitch: false, groupSettings: {} }
 const PreferencesContext = createContext<PreferencesContextValue | null>(null)
 
 export function PreferencesProvider({ children }: { children: ReactNode }) {
   const { activeId } = useInstances()
   const [allPreferences, setAllPreferences] = useState<PreferencesByInstance>(() => readStorage(STORAGE_KEY, {}))
-  const preferences = allPreferences[activeId] ?? emptyPreferences
+  const preferences = useMemo<ProxyPreferences>(() => {
+    const stored = allPreferences[activeId]
+    return {
+      ...emptyPreferences,
+      ...stored,
+      groupSettings: stored?.groupSettings ?? {},
+    }
+  }, [activeId, allPreferences])
 
   useEffect(() => {
     writeStorage(STORAGE_KEY, allPreferences)
@@ -45,6 +63,13 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       ...current,
       [activeId]: { ...(current[activeId] ?? emptyPreferences), breakConnectionsOnSwitch },
     })),
+    setGroupSettings: (groupName, value) => setAllPreferences((current) => {
+      const previous = current[activeId] ?? emptyPreferences
+      const groupSettings = { ...(previous.groupSettings ?? {}) }
+      if (value === null) delete groupSettings[groupName]
+      else groupSettings[groupName] = { ...(groupSettings[groupName] ?? {}), ...value }
+      return { ...current, [activeId]: { ...previous, groupSettings } }
+    }),
   }), [activeId, preferences])
 
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>

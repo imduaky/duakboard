@@ -3,6 +3,9 @@ import type {
   ClashConnectionSnapshot,
   DNSQuery,
   HonkStats,
+  NativeNetworkQualityRequest,
+  NativeStunRequest,
+  NativeTailscalePingRequest,
   NodeRank,
   PanelConfig,
   ProxyNode,
@@ -13,11 +16,23 @@ import type {
   VersionInfo,
 } from '../types'
 import { instanceBaseUrl, instanceWsUrl } from '../utils/url'
+import { createSingBoxClient } from './singbox'
 
 type RequestOptions = {
   method?: string
   body?: unknown
   signal?: AbortSignal
+}
+
+export type PanelSocket = {
+  onmessage: ((event: MessageEvent<string>) => void) | null
+  onerror: ((event: Event) => void) | null
+  onclose: ((event: CloseEvent) => void) | null
+  addEventListener: (type: 'close', listener: () => void) => void
+  close: () => void
+  /** Native sing-box bidi streams expose these methods; REST sockets omit them. */
+  sendMessage?: (payload: Uint8Array) => void
+  finishRequest?: () => void
 }
 
 export class PanelError extends Error {
@@ -27,6 +42,14 @@ export class PanelError extends Error {
     super(message)
     this.status = status
   }
+}
+
+function unsupportedNative<T>(operation: string): Promise<T> {
+  return Promise.reject(new PanelError(`${operation} is available only on the native sing-box API`))
+}
+
+function unsupportedNativeSocket(operation: string): never {
+  throw new PanelError(`${operation} is available only on the native sing-box API`)
 }
 
 function authHeaders(instance: BackendInstance) {
@@ -76,27 +99,63 @@ async function readError(response: Response) {
 }
 
 export function createPanelClient(instance: BackendInstance) {
+  if (instance.api === 'singbox') return createSingBoxClient(instance)
   return {
     instance,
     probe: () => requestJSON<VersionInfo>(instance, '/version'),
+    serviceStatusSocket: () => unsupportedNativeSocket('Service status'),
+    defaultLogLevel: () => unsupportedNative('Default log level'),
+    clearLogs: () => unsupportedNative('Clear logs'),
+    startedAt: () => unsupportedNative('Started-at'),
+    deprecatedWarnings: () => unsupportedNative('Deprecated warnings'),
     config: () => requestJSON<PanelConfig>(instance, '/configs'),
+    clashModeSocket: () => unsupportedNativeSocket('Clash mode subscription'),
     proxies: () =>
       requestJSON<{ proxies: Record<string, ProxyNode> }>(instance, '/proxies'),
+    outbounds: () => unsupportedNative('Outbound list'),
     providers: () =>
-      requestJSON<{ providers: Record<string, ProxyProvider> }>(instance, '/providers/proxies'),
+      requestJSON<{ providers: Record<string, ProxyProvider> | ProxyProvider[] }>(instance, '/providers/proxies'),
     rules: () => requestJSON<{ rules: Rule[] }>(instance, '/rules'),
     ruleProviders: () =>
-      requestJSON<{ providers: Record<string, RuleProvider> }>(instance, '/providers/rules'),
-    trafficSocket: () => new WebSocket(instanceWsUrl(instance, '/traffic', instance.token)),
-    memorySocket: () => new WebSocket(instanceWsUrl(instance, '/memory', instance.token)),
-    connectionsSocket: () => new WebSocket(instanceWsUrl(instance, '/connections', instance.token)),
-    logsSocket: (level = 'info') => new WebSocket(instanceWsUrl(instance, `/logs?level=${encodeURIComponent(level)}`, instance.token)),
+      requestJSON<{ providers: Record<string, RuleProvider> | RuleProvider[] }>(instance, '/providers/rules'),
+    trafficSocket: () => new WebSocket(instanceWsUrl(instance, '/traffic', instance.token)) as unknown as PanelSocket,
+    memorySocket: () => new WebSocket(instanceWsUrl(instance, '/memory', instance.token)) as unknown as PanelSocket,
+    connectionsSocket: () => new WebSocket(instanceWsUrl(instance, '/connections', instance.token)) as unknown as PanelSocket,
+    logsSocket: (level = 'info') => new WebSocket(instanceWsUrl(instance, `/logs?level=${encodeURIComponent(level)}`, instance.token)) as unknown as PanelSocket,
+    networkQualitySocket: (_request?: NativeNetworkQualityRequest) => unsupportedNativeSocket('Network quality test'),
+    stunSocket: (_request?: NativeStunRequest) => unsupportedNativeSocket('STUN test'),
+    tailscaleStatusSocket: () => unsupportedNativeSocket('Tailscale status'),
+    tailscalePingSocket: (_request: NativeTailscalePingRequest) => unsupportedNativeSocket('Tailscale ping'),
+    setTailscaleExitNode: (_endpointTag: string, _stableID: string) => unsupportedNative('Tailscale exit node'),
+    tailscaleLogout: (_endpointTag: string) => unsupportedNative('Tailscale logout'),
+    tailscaleCertificate: (_endpointTag: string, _domain: string, _minValiditySeconds?: number) => unsupportedNative('Tailscale certificate'),
+    taildropSocket: (_endpointTag: string) => unsupportedNativeSocket('Taildrop inbox'),
+    markTaildropRead: (_endpointTag: string) => unsupportedNative('Mark Taildrop inbox read'),
+    downloadTaildropSocket: (_endpointTag: string, _name: string) => unsupportedNativeSocket('Download Taildrop file'),
+    deleteTaildropFile: (_endpointTag: string, _name: string) => unsupportedNative('Delete Taildrop file'),
+    cancelTaildropReceiving: (_endpointTag: string, _senderID: string, _name: string) => unsupportedNative('Cancel Taildrop receive'),
+    usbipStatusSocket: () => unsupportedNativeSocket('USB/IP status'),
+    openConnectStatusSocket: () => unsupportedNativeSocket('OpenConnect status'),
+    openVPNStatusSocket: () => unsupportedNativeSocket('OpenVPN status'),
+    cancelOpenConnectAuth: (_endpointTag: string, _challengeID: string) => unsupportedNative('OpenConnect auth cancellation'),
+    submitOpenConnectAuth: (_endpointTag: string, _challengeID: string, _values: Record<string, string>) => unsupportedNative('OpenConnect auth response'),
+    submitOpenConnectBrowser: (_endpointTag: string, _challengeID: string, _result: { finalURL?: string; cookies?: { name: string; value: string }[]; headers?: { name: string; values: string[] }[] }) => unsupportedNative('OpenConnect browser response'),
+    submitOpenVPNChallenge: (_endpointTag: string, _challengeID: string, _username: string, _password: string, _secret: string) => unsupportedNative('OpenVPN auth response'),
+    cancelOpenVPNChallenge: (_endpointTag: string, _challengeID: string) => unsupportedNative('OpenVPN auth cancellation'),
+    notificationsSocket: () => unsupportedNativeSocket('Notifications'),
+    tailscaleSSHSocket: (_options: Record<string, unknown>) => unsupportedNativeSocket('Tailscale SSH'),
+    encodeTailscaleSSHInput: (_data: string) => new Uint8Array(),
+    taildropSendSocket: (_endpointTag: string, _peerStableID: string, _files: { name: string; size: number }[]) => unsupportedNativeSocket('Send Taildrop files'),
+    encodeTaildropChunk: (_data: Uint8Array) => new Uint8Array(),
+    encodeTaildropFileDone: () => new Uint8Array(),
+    usbipDevicesSocket: () => unsupportedNativeSocket('Provide USB devices'),
     connectionsSnapshot: () => requestJSON<ClashConnectionSnapshot>(instance, '/connections'),
     selectProxy: (group: string, name: string) =>
       requestJSON(instance, `/proxies/${encodeURIComponent(group)}`, {
         method: 'PUT',
         body: { name },
       }),
+    setGroupExpand: (_group: string, _expanded: boolean) => unsupportedNative('Group expansion'),
     deleteConnection: (id: string) =>
       requestJSON(instance, `/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     deleteAllConnections: () => requestJSON(instance, '/connections', { method: 'DELETE' }),
@@ -167,7 +226,7 @@ export function createPanelClient(instance: BackendInstance) {
 }
 
 export async function fetchConnectionsSnapshot(instance: BackendInstance) {
-  return requestJSON<ClashConnectionSnapshot>(instance, '/connections')
+  return createPanelClient(instance).connectionsSnapshot()
 }
 
 export type PanelClient = ReturnType<typeof createPanelClient>

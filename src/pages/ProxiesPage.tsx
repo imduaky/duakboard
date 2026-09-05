@@ -1,16 +1,24 @@
-import { CircleDot, ChevronDown, Gauge, GitBranch, LoaderCircle, RefreshCw, Trash2, Unplug, Zap } from 'lucide-react'
+import * as Dialog from '@radix-ui/react-dialog'
+import { CircleDot, ChevronDown, Gauge, GitBranch, LoaderCircle, RefreshCw, Settings, Trash2, Unplug, X, Zap } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Badge, EmptyState, IconButton, Input, Panel, Toggle, ToolbarItem, TopbarPortal } from '../components/Ui'
+import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react'
+import { Badge, Button, EmptyState, IconButton, Input, Panel, Toggle, ToolbarItem, TopbarPortal } from '../components/Ui'
 import { useInstances } from '../state/instances'
 import { useProxyPreferences } from '../state/preferences'
+import type { ProxyGroupSettings } from '../state/preferences'
 import { useRuntime } from '../state/runtime'
 import type { ProxyNode, ProxyProvider } from '../types'
 import { formatLatency } from '../utils/format'
 import { findGlobalGroup, getCurrentMode, getDefaultGlobalMode, getNodeLatency, isGlobalGroupName, isProxyGroup, isSingBoxBackend } from '../utils/proxy'
 import { readStorage, writeStorage } from '../utils/storage'
 import { hasPanelCapability } from '../utils/capabilities'
+import { useTranslation } from '../i18n'
+import { useSessionState } from '../utils/sessionState'
 
 const TEST_URL = 'https://www.gstatic.com/generate_204'
+const DEFAULT_WARNING_AT = 800
+const DEFAULT_ERROR_AT = 1200
+const DEFAULT_GROUP_COLOR = '#5674a6'
 
 function nodeFor(runtime: ReturnType<typeof useRuntime>, name: string) {
   if (runtime.proxies[name]) return runtime.proxies[name]
@@ -21,11 +29,13 @@ function nodeFor(runtime: ReturnType<typeof useRuntime>, name: string) {
   return undefined
 }
 
-function latencyTone(value?: number) {
+function latencyTone(value?: number, settings?: ProxyGroupSettings) {
   if (value == null || value <= 0) return 'neutral'
-  if (value < 300) return 'good'
-  if (value < 800) return 'warn'
-  return 'bad'
+  const warningAt = settings?.warningAt ?? DEFAULT_WARNING_AT
+  const errorAt = Math.max(warningAt + 1, settings?.errorAt ?? DEFAULT_ERROR_AT)
+  if (value >= errorAt) return 'bad'
+  if (value >= warningAt) return 'warn'
+  return 'good'
 }
 
 function AnimatedLatency({ value, animationVersion = 0 }: { value?: number; animationVersion?: number }) {
@@ -83,11 +93,11 @@ function groupTestKey(groupName: string) {
   return `group:${groupName}`
 }
 
-function groupPreview(group: ProxyNode, runtime: ReturnType<typeof useRuntime>, latencyOverrides: Record<string, number>) {
+function groupPreview(group: ProxyNode, runtime: ReturnType<typeof useRuntime>, latencyOverrides: Record<string, number>, settings?: ProxyGroupSettings) {
   return (group.all ?? []).slice(0, 32).map((name) => {
     const node = nodeFor(runtime, name)
     const latency = latencyOverrides[`${group.name}:${name}`] ?? getNodeLatency(node)
-    return { name, active: name === group.now, tone: latencyTone(latency) }
+    return { name, active: name === group.now, tone: latencyTone(latency, settings) }
   })
 }
 
@@ -98,6 +108,7 @@ function ProxyNodeCard({
   testing,
   latency,
   latencyVersion,
+  settings,
   onSelect,
   onTest,
 }: {
@@ -107,25 +118,32 @@ function ProxyNodeCard({
   testing: boolean
   latency?: number
   latencyVersion: number
+  settings?: ProxyGroupSettings
   onSelect?: () => void
   onTest?: () => void
 }) {
+  const { t } = useTranslation()
+  const quickTest = (event: ReactMouseEvent<HTMLElement>) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (onTest && !testing) onTest()
+  }
   const select = onSelect ? (
-    <button className="proxy-node__select" onClick={onSelect} title={`Select ${name}`}>
+    <button className="proxy-node__select" onClick={onSelect} title={t('Select {name}', { name })}>
       <span className="proxy-node__topline"><span className="proxy-node__name">{name}</span></span>
-      <span className="proxy-node__meta">{node?.type || 'Proxy'}</span>
+      <span className="proxy-node__meta">{node?.type || t('Proxy')}</span>
     </button>
   ) : (
     <div className="proxy-node__select">
       <span className="proxy-node__topline"><span className="proxy-node__name">{name}</span></span>
-      <span className="proxy-node__meta">{node?.type || 'Proxy'}</span>
+      <span className="proxy-node__meta">{node?.type || t('Proxy')}</span>
     </div>
   )
 
   return (
-    <div className={`proxy-node ${active ? 'is-active' : ''}`}>
+    <div className={`proxy-node ${active ? 'is-active' : ''}`} onContextMenu={onTest ? quickTest : undefined}>
       {select}
-      {onTest ? <button className={`proxy-node__latency-button proxy-node__action--${latencyTone(latency)}`} title={`Test ${name}`} aria-label={`Test ${name}`} disabled={testing} onClick={onTest}>
+      {onTest ? <button className={`proxy-node__latency-button proxy-node__action--${latencyTone(latency, settings)}`} title={t('Test {name}', { name })} aria-label={t('Test {name}', { name })} disabled={testing} onClick={onTest}>
           {testing ? <LoaderCircle size={14} className="is-spinning" /> : latency != null && latency > 0 ? <AnimatedLatency value={latency} animationVersion={latencyVersion} /> : <Zap size={14} />}
         </button> : null}
     </div>
@@ -139,6 +157,7 @@ function ProxyNodeGrid({
   query,
   latencyOverrides,
   latencyVersions,
+  settings,
   onSelect,
   onTest,
   canTest,
@@ -149,6 +168,7 @@ function ProxyNodeGrid({
   query: string
   latencyOverrides: Record<string, number>
   latencyVersions: Record<string, number>
+  settings?: ProxyGroupSettings
   onSelect?: (name: string) => void
   onTest: (name: string, groupName: string) => void
   canTest: boolean
@@ -163,7 +183,7 @@ function ProxyNodeGrid({
         const latency = latencyOverrides[latencyKey] ?? latencyOverrides[name] ?? getNodeLatency(node)
         const active = name === group.now
         const key = groupNodeKey(group.name, name)
-        return <ProxyNodeCard key={name} name={name} node={node} active={active} testing={Boolean(testingKeys[key])} latency={latency} latencyVersion={latencyVersions[latencyKey] ?? 0} onSelect={onSelect ? () => onSelect(name) : undefined} onTest={canTest ? () => onTest(name, group.name) : undefined} />
+        return <ProxyNodeCard key={name} name={name} node={node} active={active} testing={Boolean(testingKeys[key])} latency={latency} latencyVersion={latencyVersions[latencyKey] ?? 0} settings={settings} onSelect={onSelect ? () => onSelect(name) : undefined} onTest={canTest ? () => onTest(name, group.name) : undefined} />
       })}
     </div>
   )
@@ -172,7 +192,110 @@ function ProxyNodeGrid({
 function CurrentProxy({ group }: {
   group: ProxyNode
 }) {
-  return <span className="proxy-group-current" title={`Selected node: ${group.now || 'No node selected'}`}>{group.now || '-'}</span>
+  const { t } = useTranslation()
+  return <span className="proxy-group-current" title={t('Selected node: {name}', { name: group.now || t('No node selected') })}>{group.now || '-'}</span>
+}
+
+type ProxyGroupSettingsDraft = {
+  testUrl: string
+  warningAt: string
+  errorAt: string
+  pinned: boolean
+  colorEnabled: boolean
+  color: string
+}
+
+function ProxyGroupSettingsDialog({
+  group,
+  settings,
+  open,
+  onOpenChange,
+  onSave,
+  onReset,
+}: {
+  group: ProxyNode
+  settings?: ProxyGroupSettings
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onSave: (value: ProxyGroupSettings) => void
+  onReset: () => void
+}) {
+  const { t } = useTranslation()
+  const [draft, setDraft] = useState<ProxyGroupSettingsDraft>({
+    testUrl: settings?.testUrl ?? '',
+    warningAt: String(settings?.warningAt ?? DEFAULT_WARNING_AT),
+    errorAt: String(settings?.errorAt ?? DEFAULT_ERROR_AT),
+    pinned: Boolean(settings?.pinned),
+    colorEnabled: Boolean(settings?.colorEnabled),
+    color: settings?.color ?? DEFAULT_GROUP_COLOR,
+  })
+
+  useEffect(() => {
+    if (!open) return
+    setDraft({
+      testUrl: settings?.testUrl ?? '',
+      warningAt: String(settings?.warningAt ?? DEFAULT_WARNING_AT),
+      errorAt: String(settings?.errorAt ?? DEFAULT_ERROR_AT),
+      pinned: Boolean(settings?.pinned),
+      colorEnabled: Boolean(settings?.colorEnabled),
+      color: settings?.color ?? DEFAULT_GROUP_COLOR,
+    })
+  }, [group.name, open, settings])
+
+  const save = () => {
+    const warningAt = Math.max(1, Math.round(Number(draft.warningAt) || DEFAULT_WARNING_AT))
+    const errorAt = Math.max(warningAt + 1, Math.round(Number(draft.errorAt) || DEFAULT_ERROR_AT))
+    onSave({
+      testUrl: draft.testUrl.trim() || undefined,
+      warningAt,
+      errorAt,
+      pinned: draft.pinned,
+      colorEnabled: draft.colorEnabled,
+      color: draft.color || undefined,
+    })
+    onOpenChange(false)
+  }
+
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <div className="settings-modal-layer">
+          <Dialog.Overlay className="settings-modal-backdrop" />
+          <Dialog.Content className="settings-modal">
+            <header className="settings-modal__head">
+              <Dialog.Title asChild><h2>{t('Proxy group settings')}</h2></Dialog.Title>
+              <Dialog.Close asChild><IconButton label={t('Close group settings')} icon={<X size={16} />} /></Dialog.Close>
+            </header>
+            <div className="settings-modal__body">
+              <p className="proxy-settings-name">{group.name}</p>
+              <Input label={t('Test URL')} value={draft.testUrl} onChange={(value) => setDraft((current) => ({ ...current, testUrl: value }))} placeholder={TEST_URL} />
+              <div className="settings-form-grid">
+                <Input label={t('Yellow threshold (ms)')} type="number" value={draft.warningAt} onChange={(value) => setDraft((current) => ({ ...current, warningAt: value }))} />
+                <Input label={t('Red threshold (ms)')} type="number" value={draft.errorAt} onChange={(value) => setDraft((current) => ({ ...current, errorAt: value }))} />
+              </div>
+              <div className="proxy-settings-color-row">
+                <Input label={t('Group color')} type="color" value={draft.color} onChange={(value) => setDraft((current) => ({ ...current, color: value }))} />
+                <span className="settings-empty-inline">{t('Green below yellow, yellow below red')}</span>
+              </div>
+              <div className="proxy-settings-pin">
+                <Toggle ariaLabel={t('Use custom group color')} checked={draft.colorEnabled} onChange={(colorEnabled) => setDraft((current) => ({ ...current, colorEnabled }))} />
+                <span>{t('Use custom group color')}</span>
+              </div>
+              <div className="proxy-settings-pin">
+                <Toggle ariaLabel={t('Pin group to top')} checked={draft.pinned} onChange={(pinned) => setDraft((current) => ({ ...current, pinned }))} />
+                <span>{t('Pin group to top')}</span>
+              </div>
+            </div>
+            <footer className="settings-modal__foot">
+              <Button tone="danger" onClick={() => { onReset(); onOpenChange(false) }}>{t('Reset group settings')}</Button>
+              <Dialog.Close asChild><button type="button" className="btn btn--neutral">{t('Cancel')}</button></Dialog.Close>
+              <Button tone="primary" onClick={save}>{t('Save')}</Button>
+            </footer>
+          </Dialog.Content>
+        </div>
+      </Dialog.Portal>
+    </Dialog.Root>
+  )
 }
 
 function ProviderNodes({ provider, runtime, testingKeys, query, latencyOverrides, latencyVersions, onTest, canTest }: { provider: ProxyProvider; runtime: ReturnType<typeof useRuntime>; testingKeys: TestingMap; query: string; latencyOverrides: Record<string, number>; latencyVersions: Record<string, number>; onTest: (name: string, provider: string) => void; canTest: boolean }) {
@@ -190,19 +313,21 @@ function ProviderNodes({ provider, runtime, testingKeys, query, latencyOverrides
 }
 
 export function ProxiesPage() {
+  const { t } = useTranslation()
   const { activeInstance } = useInstances()
-  const { preferences, setBreakConnectionsOnSwitch } = useProxyPreferences()
+  const { preferences, setBreakConnectionsOnSwitch, setGroupSettings } = useProxyPreferences()
   const runtime = useRuntime()
-  const [query, setQuery] = useState('')
-  const [view, setView] = useState<'groups' | 'providers'>('groups')
-  const [testingKeys, setTestingKeys] = useState<TestingMap>({})
   const instanceId = activeInstance?.id ?? runtime.client?.instance.id ?? ''
+  const [query, setQuery] = useSessionState(`proxies:${instanceId}:query`, '')
+  const [view, setView] = useSessionState<'groups' | 'providers'>(`proxies:${instanceId}:view`, 'groups')
+  const [testingKeys, setTestingKeys] = useState<TestingMap>({})
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => readStorage(`duakboard.proxyCollapsed.${instanceId}`, {}))
   const collapsedInstanceRef = useRef(instanceId)
   const [latencyOverrides, setLatencyOverrides] = useState<Record<string, number>>({})
   const [latencyVersions, setLatencyVersions] = useState<Record<string, number>>({})
+  const [settingsGroup, setSettingsGroup] = useState<ProxyNode | null>(null)
   const globalGroup = findGlobalGroup(runtime.proxies)
-  const singBoxBackend = isSingBoxBackend(activeInstance?.kind, runtime.version)
+  const singBoxBackend = isSingBoxBackend(activeInstance?.kind, runtime.version, activeInstance?.api)
   const canTest = hasPanelCapability(runtime.backendProfile, 'proxy-delay', runtime.version)
   const canProviders = hasPanelCapability(runtime.backendProfile, 'proxy-providers', runtime.version)
   const canProviderNodeTest = hasPanelCapability(runtime.backendProfile, 'proxy-provider-node', runtime.version)
@@ -226,6 +351,7 @@ export function ProxiesPage() {
     setLatencyOverrides({})
     setLatencyVersions({})
     setTestingKeys({})
+    setSettingsGroup(null)
   }, [runtime.client?.instance.id])
 
   useEffect(() => {
@@ -258,6 +384,9 @@ export function ProxiesPage() {
     return source
       .filter((item) => !text || `${item.name} ${item.type} ${item.now || ''} ${(item.all ?? []).join(' ')}`.toLowerCase().includes(text))
       .sort((a, b) => {
+        const aPinned = preferences.groupSettings[a.name]?.pinned ? 0 : 1
+        const bPinned = preferences.groupSettings[b.name]?.pinned ? 0 : 1
+        if (aPinned !== bPinned) return aPinned - bPinned
         const ai = orderIndex.get(a.name)
         const bi = orderIndex.get(b.name)
         if (ai != null && bi != null) return ai - bi
@@ -265,7 +394,7 @@ export function ProxiesPage() {
         if (bi != null) return 1
         return 0
       })
-  }, [globalGroup, preferences.globalGroup, preferences.globalMode, query, runtime.config, runtime.proxies, singBoxBackend])
+  }, [globalGroup, preferences.globalGroup, preferences.globalMode, preferences.groupSettings, query, runtime.config, runtime.proxies, singBoxBackend])
 
   const providers = useMemo(() => {
     const text = query.trim().toLowerCase()
@@ -275,10 +404,13 @@ export function ProxiesPage() {
   const testNode = async (name: string, providerName?: string, groupName?: string, refreshAfter = true) => {
     if (!runtime.client || !canTest) return
     const key = providerName ? providerNodeKey(providerName, name) : groupNodeKey(groupName || '', name)
+    if (testingKeys[key]) return
     setTestingKeys((current) => ({ ...current, [key]: true }))
     try {
       const provider = providerName || (!groupName ? Object.values(runtime.providers).find((item) => item.proxies.some((node) => node.name === name))?.name : undefined)
-      const url = providerName ? runtime.providers[providerName]?.testUrl || TEST_URL : nodeFor(runtime, name)?.testUrl || TEST_URL
+      const url = providerName
+        ? runtime.providers[providerName]?.testUrl || TEST_URL
+        : preferences.groupSettings[groupName || '']?.testUrl || nodeFor(runtime, name)?.testUrl || TEST_URL
       const result = provider
         ? await runtime.client.providerDelay(provider, name, url, 5000)
         : await runtime.client.proxyDelay(name, url, 5000)
@@ -296,6 +428,7 @@ export function ProxiesPage() {
   const testGroup = async (group: ProxyNode) => {
     if (!runtime.client || !canTest) return
     const key = groupTestKey(group.name)
+    if (testingKeys[key]) return
     setTestingKeys((current) => ({ ...current, [key]: true }))
     try {
       const names = group.all ?? []
@@ -368,15 +501,15 @@ export function ProxiesPage() {
     <>
       <TopbarPortal>
         <div className="topbar-tool topbar-tool--proxies">
-          <ToolbarItem id="proxy-search" grow><Input type="search" value={query} onChange={setQuery} placeholder="Search groups or nodes" /></ToolbarItem>
+          <ToolbarItem id="proxy-search" grow><Input type="search" value={query} onChange={setQuery} placeholder={t('Search groups or nodes')} /></ToolbarItem>
           <ToolbarItem id="proxy-view-tabs">
-            <div className="segmented-tabs" role="tablist" aria-label="Proxy view">
-              <button className={view === 'groups' ? 'is-active' : ''} onClick={() => setView('groups')} role="tab" aria-selected={view === 'groups'}>Groups <span>{groups.length}</span></button>
-              {canProviders ? <button className={view === 'providers' ? 'is-active' : ''} onClick={() => setView('providers')} role="tab" aria-selected={view === 'providers'}>Providers <span>{providers.length}</span></button> : null}
+            <div className="segmented-tabs" role="tablist" aria-label={t('Proxy view')}>
+              <button className={view === 'groups' ? 'is-active' : ''} onClick={() => setView('groups')} role="tab" aria-selected={view === 'groups'}>{t('Groups')} <span>{groups.length}</span></button>
+              {canProviders ? <button className={view === 'providers' ? 'is-active' : ''} onClick={() => setView('providers')} role="tab" aria-selected={view === 'providers'}>{t('Providers')} <span>{providers.length}</span></button> : null}
             </div>
           </ToolbarItem>
-          {canCloseGroupConnections ? <ToolbarItem id="proxy-break-connections"><Toggle ariaLabel="Disconnect group connections when switching nodes" checked={Boolean(preferences.breakConnectionsOnSwitch)} onChange={setBreakConnectionsOnSwitch} icon={<Unplug size={15} />} /></ToolbarItem> : null}
-          {canTest ? <ToolbarItem id="proxy-test-all"><IconButton label="Test all groups" icon={<Zap size={16} />} disabled={!groups.length || Boolean(testingKeys.all)} onClick={testAll} /></ToolbarItem> : null}
+          {canCloseGroupConnections ? <ToolbarItem id="proxy-break-connections"><Toggle ariaLabel={t('Disconnect group connections when switching nodes')} checked={Boolean(preferences.breakConnectionsOnSwitch)} onChange={setBreakConnectionsOnSwitch} icon={<Unplug size={15} />} /></ToolbarItem> : null}
+          {canTest ? <ToolbarItem id="proxy-test-all"><IconButton label={t('Test all groups')} icon={<Zap size={16} />} disabled={!groups.length || Boolean(testingKeys.all)} onClick={testAll} /></ToolbarItem> : null}
         </div>
       </TopbarPortal>
       <div className="stack">
@@ -385,15 +518,21 @@ export function ProxiesPage() {
           {groups.length ? groups.map((group) => {
             const isCollapsed = Boolean(collapsed[group.name])
             const currentNode = nodeFor(runtime, group.now || '')
+            const groupSettings = preferences.groupSettings[group.name]
             const GroupIcon = groupIcon(group.type)
             return (
-              <Panel key={group.name}>
+              <Panel key={group.name} className={`proxy-group-panel${groupSettings?.colorEnabled && groupSettings.color ? ' has-custom-color' : ''}`} style={groupSettings?.colorEnabled && groupSettings.color ? { '--proxy-group-color': groupSettings.color } as CSSProperties : undefined}>
                 <div
                   className="proxy-group-head"
                   role="button"
                   tabIndex={0}
                   aria-expanded={!isCollapsed}
                   onClick={() => toggleGroup(group.name)}
+                  onContextMenu={canTest ? (event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    void testGroup(group)
+                  } : undefined}
                   onKeyDown={(event) => {
                     if (event.key === 'Enter' || event.key === ' ') {
                       event.preventDefault()
@@ -403,53 +542,67 @@ export function ProxiesPage() {
                 >
                   <div className="proxy-group-head__copy">
                     <div className="proxy-group-head__title"><GroupIcon size={16} /><strong>{group.name}</strong><span className="proxy-group-type">{group.type}</span></div>
-                    <span>{group.all?.length ?? 0} nodes</span>
+                    <span>{t('{count} nodes', { count: group.all?.length ?? 0 })}</span>
                   </div>
                   <CurrentProxy group={group} />
-                  <div className="proxy-group-preview" aria-label={`Current nodes in ${group.name}`}>
-                    {groupPreview(group, runtime, latencyOverrides).map((item) => (
+                  <div className="proxy-group-preview" aria-label={t('Current nodes in {name}', { name: group.name })}>
+                    {groupPreview(group, runtime, latencyOverrides, groupSettings).map((item) => (
                       <button
                         key={item.name}
                         className={`proxy-group-preview__dot proxy-group-preview__dot--${item.tone} ${item.active ? 'is-active' : ''}`}
                         data-tooltip={item.name}
                         title={item.name}
-                        aria-label={`Select ${item.name}`}
+                        aria-label={t('Select {name}', { name: item.name })}
                         onClick={(event) => { event.stopPropagation(); void selectNode(group, item.name) }}
+                        onContextMenu={(event) => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          if (canTest) void testNode(item.name, undefined, group.name)
+                        }}
                       />
                     ))}
                   </div>
                   <div className="group-actions">
-                    {canTest ? <button className={`proxy-group-latency-button proxy-group-latency--${latencyTone(latencyOverrides[`${group.name}:${group.now || ''}`] ?? getNodeLatency(currentNode))}`} title={`Test ${group.name}`} aria-label={`Test ${group.name}`} disabled={Boolean(testingKeys[groupTestKey(group.name)])} onClick={(event) => { event.stopPropagation(); testGroup(group) }}>
+                    {canTest ? <button className={`proxy-group-latency-button proxy-group-latency--${latencyTone(latencyOverrides[`${group.name}:${group.now || ''}`] ?? getNodeLatency(currentNode), groupSettings)}`} title={t('Test {name}', { name: group.name })} aria-label={t('Test {name}', { name: group.name })} disabled={Boolean(testingKeys[groupTestKey(group.name)])} onClick={(event) => { event.stopPropagation(); testGroup(group) }}>
                         {testingKeys[groupTestKey(group.name)] ? <LoaderCircle size={14} className="is-spinning" /> : (latencyOverrides[`${group.name}:${group.now || ''}`] ?? getNodeLatency(currentNode)) != null && (latencyOverrides[`${group.name}:${group.now || ''}`] ?? getNodeLatency(currentNode))! > 0 ? <AnimatedLatency value={latencyOverrides[`${group.name}:${group.now || ''}`] ?? getNodeLatency(currentNode)} animationVersion={latencyVersions[`${group.name}:${group.now || ''}`] ?? 0} /> : <Zap size={14} />}
                     </button> : null}
-                    {canDeleteFixed && group.fixed ? <IconButton label={`Remove fixed proxy ${group.name}`} icon={<Trash2 size={14} />} tone="danger" onClick={(event) => { event.stopPropagation(); void deleteFixedProxy(group) }} /> : null}
+                    {canDeleteFixed && group.fixed ? <IconButton label={t('Remove fixed proxy {name}', { name: group.name })} icon={<Trash2 size={14} />} tone="danger" onClick={(event) => { event.stopPropagation(); void deleteFixedProxy(group) }} /> : null}
+                    <IconButton className="proxy-group-settings-button" label={t('Open group settings')} icon={<Settings size={14} />} onClick={(event) => { event.stopPropagation(); setSettingsGroup(group) }} />
                     <ChevronDown size={16} className={`proxy-group-toggle ${isCollapsed ? 'is-collapsed' : ''}`} aria-hidden="true" />
                   </div>
                 </div>
                   <div className={`proxy-group-collapse ${isCollapsed ? 'is-collapsed' : ''}`} aria-hidden={isCollapsed}>
-                  <div className="proxy-group-body"><ProxyNodeGrid group={group} runtime={runtime} testingKeys={testingKeys} query={query} latencyOverrides={latencyOverrides} latencyVersions={latencyVersions} onSelect={canSelect ? (name) => { void selectNode(group, name) } : undefined} onTest={(name, groupName) => { void testNode(name, undefined, groupName) }} canTest={canTest} /></div>
+                  <div className="proxy-group-body"><ProxyNodeGrid group={group} runtime={runtime} testingKeys={testingKeys} query={query} latencyOverrides={latencyOverrides} latencyVersions={latencyVersions} settings={groupSettings} onSelect={canSelect ? (name) => { void selectNode(group, name) } : undefined} onTest={(name, groupName) => { void testNode(name, undefined, groupName) }} canTest={canTest} /></div>
                 </div>
               </Panel>
             )
-          }) : <EmptyState title="No proxy groups" description={query ? 'No group matches the current search.' : 'Proxy groups will appear after the active backend is connected.'} />}
+          }) : <EmptyState title={t('No proxy groups')} description={query ? t('No group matches the current search.') : t('Proxy groups will appear after the active backend is connected.')} />}
         </div>
       ) : (
         <div className="proxy-group-list">
           {providers.length ? providers.map((provider) => (
             <Panel key={provider.name}>
               <div className="proxy-group-head">
-                <div className="proxy-group-head__copy"><div className="proxy-group-head__title"><strong>{provider.name}</strong><Badge tone="info">{provider.vehicleType || 'Provider'}</Badge></div><span>{provider.proxies.length} nodes · updated {provider.updatedAt || '-'}</span></div>
+                <div className="proxy-group-head__copy"><div className="proxy-group-head__title"><strong>{provider.name}</strong><Badge tone="info">{provider.vehicleType || t('Provider')}</Badge></div><span>{t('{count} nodes', { count: provider.proxies.length })} · {t('updated {date}', { date: provider.updatedAt || '-' })}</span></div>
                 <div className="group-actions">
-                  <IconButton label={`Health check ${provider.name}`} icon={<Zap size={15} />} disabled={Boolean(testingKeys[`provider:${provider.name}`])} onClick={() => { void testProvider(provider) }} />
-                  <IconButton label={`Update ${provider.name}`} icon={<RefreshCw size={15} />} onClick={async () => { await runtime.client?.updateProxyProvider(provider.name).catch(() => {}); runtime.refresh() }} />
+                  <IconButton label={t('Health check {name}', { name: provider.name })} icon={<Zap size={15} />} disabled={Boolean(testingKeys[`provider:${provider.name}`])} onClick={() => { void testProvider(provider) }} />
+                  <IconButton label={t('Update {name}', { name: provider.name })} icon={<RefreshCw size={15} />} onClick={async () => { await runtime.client?.updateProxyProvider(provider.name).catch(() => {}); runtime.refresh() }} />
                 </div>
               </div>
                 <div className="proxy-group-body"><ProviderNodes provider={provider} runtime={runtime} testingKeys={testingKeys} query={query} latencyOverrides={latencyOverrides} latencyVersions={latencyVersions} onTest={testNode} canTest={canProviderNodeTest} /></div>
             </Panel>
-          )) : <EmptyState title="No proxy providers" description={query ? 'No provider matches the current search.' : 'Proxy providers will appear after the active backend is connected.'} />}
+          )) : <EmptyState title={t('No proxy providers')} description={query ? t('No provider matches the current search.') : t('Proxy providers will appear after the active backend is connected.')} />}
         </div>
       )}
       </div>
+      {settingsGroup ? <ProxyGroupSettingsDialog
+        group={settingsGroup}
+        settings={preferences.groupSettings[settingsGroup.name]}
+        open={Boolean(settingsGroup)}
+        onOpenChange={(open) => { if (!open) setSettingsGroup(null) }}
+        onSave={(value) => setGroupSettings(settingsGroup.name, value)}
+        onReset={() => setGroupSettings(settingsGroup.name, null)}
+      /> : null}
     </>
   )
 }

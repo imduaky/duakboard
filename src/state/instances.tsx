@@ -21,7 +21,7 @@ const InstancesContext = createContext<InstancesContextValue | null>(null)
 function dedupeByLabel(instances: BackendInstance[]) {
   const seen = new Set<string>()
   return instances.filter((item) => {
-    const key = `${item.kind}:${item.api ?? 'clashapi'}:${item.protocol}:${item.host}:${item.port}:${item.basePath}:${item.token}`
+    const key = `${item.api ?? 'clashapi'}:${item.protocol}:${item.host}:${item.port}:${item.basePath}:${item.token}`
     if (seen.has(key)) return false
     seen.add(key)
     return true
@@ -31,7 +31,7 @@ function dedupeByLabel(instances: BackendInstance[]) {
 export function InstancesProvider({ children }: { children: ReactNode }) {
   const [instances, setInstances] = useState<BackendInstance[]>(() => {
     const saved = readStorage<BackendInstance[]>(STORAGE_KEY, [])
-    if (saved.length > 0) return saved
+    if (saved.length > 0) return dedupeByLabel(saved)
 
     const bootstrap = parseBootstrapInstance(window.location.search)
     if (!bootstrap) return []

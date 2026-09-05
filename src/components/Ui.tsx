@@ -1,11 +1,11 @@
 import { Check, ChevronDown, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
-import type { MouseEventHandler, ReactNode } from 'react'
+import type { CSSProperties, MouseEventHandler, ReactNode } from 'react'
 
-export function Panel({ title, actions, children }: { title?: string; actions?: ReactNode; children: ReactNode }) {
+export function Panel({ title, actions, children, className = '', style }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string; style?: CSSProperties }) {
   return (
-    <section className="panel">
+    <section className={`panel ${className}`.trim()} style={style}>
       {(title || actions) && (
         <header className="panel__head">
           {title ? <h2>{title}</h2> : <span />}
@@ -47,6 +47,7 @@ export function IconButton({
   tone = 'neutral',
   disabled,
   active = false,
+  className = '',
 }: {
   label: string
   icon: ReactNode
@@ -54,9 +55,10 @@ export function IconButton({
   tone?: 'neutral' | 'primary' | 'danger'
   disabled?: boolean
   active?: boolean
+  className?: string
 }) {
   return (
-    <button className={`icon-btn icon-btn--${tone} ${active ? 'is-active' : ''}`} title={label} aria-label={label} onClick={onClick} disabled={disabled} aria-pressed={active || undefined}>
+    <button className={`icon-btn icon-btn--${tone} ${active ? 'is-active' : ''} ${className}`.trim()} title={label} aria-label={label} onClick={onClick} disabled={disabled} aria-pressed={active || undefined}>
       {icon}
     </button>
   )
@@ -73,6 +75,7 @@ export function Input({
   onChange,
   placeholder,
   type = 'text',
+  list,
 }: {
   label?: string
   ariaLabel?: string
@@ -80,11 +83,12 @@ export function Input({
   onChange: (value: string) => void
   placeholder?: string
   type?: string
+  list?: string
 }) {
   return (
     <label className="field">
       {label ? <span className="field__label">{label}</span> : null}
-      <input className={`field__control ${type === 'search' ? 'field__control--search' : ''}`} aria-label={ariaLabel} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} type={type} />
+      <input className={`field__control ${type === 'search' ? 'field__control--search' : ''}`} aria-label={ariaLabel} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} type={type} list={list} />
     </label>
   )
 }

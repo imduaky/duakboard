@@ -41,8 +41,10 @@ export function parseBootstrapInstance(search: string): Partial<BackendInstance>
   if (rawPort && (!/^\d{1,5}$/.test(rawPort) || Number(rawPort) < 1 || Number(rawPort) > 65535)) return null
 
   const rawKind = query.get('kind')
-  const kind: BackendKind = rawKind === 'mihomo' || rawKind === 'singbox' ? rawKind : 'clash'
   const api = query.get('api') as BackendApiKind | null
+  const kind: BackendKind = api === 'singbox'
+    ? 'singbox'
+    : rawKind === 'mihomo' || rawKind === 'singbox' ? rawKind : 'clash'
   const protocol = query.get('protocol')
 
   return {
