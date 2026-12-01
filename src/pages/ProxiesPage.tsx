@@ -9,7 +9,7 @@ import type { ProxyGroupSettings } from '../state/preferences'
 import { useRuntime } from '../state/runtime'
 import type { ProxyNode, ProxyProvider } from '../types'
 import { formatLatency } from '../utils/format'
-import { findGlobalGroup, getCurrentMode, getDefaultGlobalMode, getNodeLatency, isGlobalGroupName, isProxyGroup, isSingBoxBackend } from '../utils/proxy'
+import { findGlobalGroup, getCurrentMode, getDefaultGlobalMode, getModeOptions, getNodeLatency, isGlobalGroupName, isProxyGroup, isSingBoxBackend } from '../utils/proxy'
 import { readStorage, writeStorage } from '../utils/storage'
 import { hasPanelCapability } from '../utils/capabilities'
 import { useTranslation } from '../i18n'
@@ -369,8 +369,10 @@ export function ProxiesPage() {
     const proxyGroups = Object.values(runtime.proxies).filter((item) => isProxyGroup(item))
     const configuredGlobalGroup = preferences.globalGroup.trim().toLowerCase()
     const configuredGlobalMode = (preferences.globalMode || getDefaultGlobalMode(runtime.config)).trim()
+    const modes = getModeOptions(runtime.config)
+    const isRuleOnly = modes.length === 1 && modes[0].trim().toLowerCase() === 'rule'
     const isGlobalMode = singBoxBackend
-      ? Boolean(configuredGlobalMode) && getCurrentMode(runtime.config) === configuredGlobalMode
+      ? !isRuleOnly && Boolean(configuredGlobalMode) && getCurrentMode(runtime.config) === configuredGlobalMode
       : getCurrentMode(runtime.config).toLowerCase() === 'global'
     const source = isGlobalMode
       ? singBoxBackend
